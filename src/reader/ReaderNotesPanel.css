@@ -388,6 +388,19 @@
   flex: 1;
 }
 
+.notes-panel-folder {
+  flex: none;
+  max-width: 125px;
+  height: 29px;
+  padding: 0 5px;
+  border: 1px solid var(--reader-line);
+  border-radius: 7px;
+  background: var(--reader-panel);
+  color: var(--reader-ink-soft, var(--reader-ink));
+  font: inherit;
+  font-size: 10px;
+}
+
 .notes-panel-save {
   display: inline-flex;
   align-items: center;
@@ -530,7 +543,26 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  padding-bottom: 5px;
+  width: 100%;
+  padding: 0 0 5px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.notes-panel-group-chevron {
+  flex: none;
+  margin-left: auto;
+  color: var(--reader-muted);
+  transform: rotate(-90deg);
+  transition: transform 0.15s ease;
+}
+
+.notes-panel-group-chevron.is-open {
+  transform: rotate(0);
 }
 
 .notes-panel-group-name {

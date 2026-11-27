@@ -102,7 +102,10 @@ export default function Concepts() {
     setGenMode(aiReady ? 'ai' : 'local');
     setError('');
     setBusy(false);
-  }, [createOpen, books, aiReady]);
+    // Initialize only when the dialog opens; a background refresh of `books`
+    // must not silently wipe the user's current selection.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [createOpen]);
 
   const toggleBook = (bookId) => {
     if (busy) return;

@@ -7,6 +7,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Highlighter,
   List,
   Loader2,
   MessageCircleQuestion,
@@ -24,14 +25,17 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context.jsx';
 import { api } from '../api.js';
+import { translate } from '../i18n.js';
 import { READER_THEMES } from '../prefs.js';
 import { cx, clamp, navigate, truncate } from '../utils.js';
 import ContextMenu from '../components/ContextMenu.jsx';
+import DisplayControls from '../components/DisplayControls.jsx';
 import PdfViewer from '../reader/PdfViewer.jsx';
 import ReaderAskPanel from '../reader/ReaderAskPanel.jsx';
 import ReaderMapPanel from '../reader/ReaderMapPanel.jsx';
 import ReaderNotesPanel from '../reader/ReaderNotesPanel.jsx';
 import PagedReader from '../reader/PagedReader.jsx';
+import '../reader/annotations.css';
 
 const DOCK_WIDTH_KEY = 'pagenest.reader.dockWidth.v1';
 const DOCK_PIN_KEY = 'pagenest.reader.dockPinned.v1';
@@ -133,6 +137,49 @@ function highlightInHtml(root, query) {
   return first;
 }
 
+function clearAnnotationMarks(root) {
+  if (!root) return;
+  root.querySelectorAll('mark.annotation-mark').forEach((mark) => {
+    const parent = mark.parentNode;
+    mark.replaceWith(document.createTextNode(mark.textContent || ''));
+    parent?.normalize();
+  });
+}
+
+function wrapAnnotationText(root, note) {
+  const needle = String(note.quote || '').trim();
+  if (!root || needle.length < 2) return null;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (!node.textContent?.trim()) return NodeFilter.FILTER_REJECT;
+      if (node.parentElement?.closest('script,style,mark.annotation-mark,mark.search-hit')) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  while (walker.nextNode()) {
+    const textNode = walker.currentNode;
+    const text = textNode.textContent || '';
+    const index = text.indexOf(needle);
+    if (index < 0) continue;
+    const range = document.createRange();
+    range.setStart(textNode, index);
+    range.setEnd(textNode, index + needle.length);
+    const mark = document.createElement('mark');
+    mark.className = `annotation-mark style-${note.style || 'underline'}`;
+    mark.dataset.noteId = note.id;
+    if (note.color) mark.style.setProperty('--note-color', note.color);
+    try {
+      range.surroundContents(mark);
+      return mark;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 async function copyPlain(text) {
   try {
     await navigator.clipboard.writeText(text);
@@ -180,6 +227,7 @@ export default function Reader({ bookId, book }) {
     setPrefs,
     toast,
   } = useApp();
+  const language = prefs?.language || 'zh';
   const [content, setContent] = useState(null);
   const [bookMeta, setBookMeta] = useState(book || null);
   const [loading, setLoading] = useState(true);
@@ -201,6 +249,10 @@ export default function Reader({ bookId, book }) {
   const [pendingHighlight, setPendingHighlight] = useState(null);
   const [contextMenu, setContextMenu] = useState(null);
   const [selectionTip, setSelectionTip] = useState(null);
+  const [annotationNotes, setAnnotationNotes] = useState([]);
+  const [markMenu, setMarkMenu] = useState(null);
+  const [noteRequest, setNoteRequest] = useState(null);
+  const [annotationSelection, setAnnotationSelection] = useState(null);
   const [dockTab, setDockTab] = useState('ask');
   const [dockOpen, setDockOpen] = useState(false);
   const [dockMounted, setDockMounted] = useState(false);
@@ -272,6 +324,41 @@ export default function Reader({ bookId, book }) {
   );
   const currentBook = bookMeta || books.find((item) => item.id === bookId) || book;
   const totalPages = pdfState.pages || content?.pdf?.pages || currentBook?.chapterCount || 1;
+
+  const loadAnnotations = useCallback(async () => {
+    try {
+      const response = await fetch(`/api/books/${bookId}/notes`);
+      if (!response.ok) return;
+      const data = await response.json();
+      setAnnotationNotes(
+        (Array.isArray(data?.notes) ? data.notes : []).filter((note) => note.style),
+      );
+    } catch {
+      // Annotation rendering is optional; reading should continue without it.
+    }
+  }, [bookId]);
+
+  useEffect(() => {
+    loadAnnotations();
+    const onChange = (event) => {
+      if (!event.detail?.bookId || event.detail.bookId === bookId) loadAnnotations();
+    };
+    window.addEventListener('pagenest:notes-changed', onChange);
+    return () => window.removeEventListener('pagenest:notes-changed', onChange);
+  }, [bookId, loadAnnotations]);
+
+  useEffect(() => {
+    if (isPdf) return;
+    const root = articleRef.current || document.querySelector('.paged-reader .article-body');
+    if (!root) return undefined;
+    const frame = requestAnimationFrame(() => {
+      clearAnnotationMarks(root);
+      annotationNotes
+        .filter((note) => note.chapterIndex === chapterIndex)
+        .forEach((note) => wrapAnnotationText(root, note));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [annotationNotes, chapterIndex, isPdf, content]);
 
   const progress = isPdf
     ? Math.min(100, Math.max(0, ((pdfPage - 1 + scrollRatio) / Math.max(1, totalPages)) * 100))
@@ -393,6 +480,15 @@ export default function Reader({ bookId, book }) {
   }, [pendingHighlight, chapterIndex, isPdf, content, prefs.readingMode]);
 
   useEffect(() => {
+    const noteId = route.query.get('note');
+    if (!noteId) return;
+    setDockTab('notes');
+    setDockMounted(true);
+    setDockOpen(true);
+    setNoteRequest({ noteId, nonce: Date.now() });
+  }, [route.query.get('note')]);
+
+  useEffect(() => {
     if (!isPdf || !pdfState.pages) return undefined;
     const query = route.query.get('q');
     if (!query) return undefined;
@@ -454,6 +550,16 @@ export default function Reader({ bookId, book }) {
   }, [selectionTip]);
 
   useEffect(() => {
+    if (!markMenu) return undefined;
+    const hide = (event) => {
+      if (event.target.closest?.('.annotation-menu')) return;
+      setMarkMenu(null);
+    };
+    document.addEventListener('pointerdown', hide, true);
+    return () => document.removeEventListener('pointerdown', hide, true);
+  }, [markMenu]);
+
+  useEffect(() => {
     const onKey = (event) => {
       const target = event.target;
       const typing =
@@ -513,13 +619,28 @@ export default function Reader({ bookId, book }) {
         if (!dockPinned) setDockOpen(false);
         return;
       }
+      if (tab === 'ask' && annotationSelection?.quote) {
+        setDockPrompt({ text: annotationSelection.quote, nonce: Date.now() });
+      }
       setDockTab(tab);
       setDockMounted(true);
       setDockOpen(true);
       setAppearanceOpen(false);
       setSelectionTip(null);
     },
-    [dockOpen, dockTab, dockPinned],
+    [dockOpen, dockTab, dockPinned, annotationSelection],
+  );
+
+  const switchDockTab = useCallback(
+    (tab) => {
+      if (tab === 'ask' && annotationSelection?.quote) {
+        setDockPrompt({ text: annotationSelection.quote, nonce: Date.now() });
+      }
+      setDockTab(tab);
+      setDockMounted(true);
+      setDockOpen(true);
+    },
+    [annotationSelection],
   );
 
   const closeDock = useCallback(() => {
@@ -573,6 +694,101 @@ export default function Reader({ bookId, book }) {
 
   const consumeDockPrompt = useCallback(() => setDockPrompt(null), []);
   const consumeNotePrompt = useCallback(() => setNotePrompt(null), []);
+  const consumeNoteRequest = useCallback(() => setNoteRequest(null), []);
+
+  const createAnnotation = useCallback(
+    async (text, style, color = '') => {
+      const quote = String(text || '').trim();
+      if (!quote || !bookId) return;
+      try {
+        const existing = annotationNotes.find(
+          (note) =>
+            note.style &&
+            note.quote &&
+            (quote.includes(note.quote) || note.quote.includes(quote)),
+        );
+        if (existing) {
+          const sameStyle =
+            existing.style === style &&
+            (style !== 'color' || (existing.color || '') === (color || ''));
+          if (sameStyle) {
+            const response = await fetch(`/api/notes/${existing.id}`, { method: 'DELETE' });
+            if (!response.ok) throw new Error('取消标记失败');
+            setMarkMenu(null);
+            setSelectionTip(null);
+            window.getSelection()?.removeAllRanges();
+            await loadAnnotations();
+        window.dispatchEvent(new CustomEvent('pagenest:notes-changed', { detail: { bookId } }));
+            toast('已取消标记');
+            return;
+          }
+          const response = await fetch(`/api/notes/${existing.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ style, color }),
+          });
+          const data = await response.json().catch(() => null);
+          if (!response.ok) throw new Error(data?.error?.message || '修改标记失败');
+          setMarkMenu(null);
+          setSelectionTip(null);
+          window.getSelection()?.removeAllRanges();
+          await loadAnnotations();
+        window.dispatchEvent(new CustomEvent('pagenest:notes-changed', { detail: { bookId } }));
+          toast('已修改标记样式');
+          return;
+        }
+        const response = await fetch(`/api/books/${bookId}/notes`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            quote,
+            content: '',
+            title: '原文标记',
+            chapterIndex: isPdf ? null : chapterIndex,
+            chapterTitle: isPdf ? `第 ${pdfPage} 页` : activeChapter?.title || '',
+            page: isPdf ? pdfPage : null,
+            style,
+            color,
+            kind: 'annotation',
+          }),
+        });
+        const data = await response.json().catch(() => null);
+        if (!response.ok) throw new Error(data?.error?.message || '标记失败');
+        setMarkMenu(null);
+        setSelectionTip(null);
+        window.getSelection()?.removeAllRanges();
+        await loadAnnotations();
+        window.dispatchEvent(new CustomEvent('pagenest:notes-changed', { detail: { bookId } }));
+        toast('已标记并保存到笔记');
+      } catch (err) {
+        toast(err.message || '标记失败', 'error');
+      }
+    },
+    [bookId, chapterIndex, isPdf, pdfPage, activeChapter?.title, annotationNotes, loadAnnotations, toast],
+  );
+
+  const openAnnotation = useCallback((noteId) => {
+    if (!noteId) return;
+    const note = annotationNotes.find((item) => item.id === noteId);
+    if (note?.quote) setAnnotationSelection({ quote: note.quote, noteId });
+    setDockTab('notes');
+    setDockMounted(true);
+    setDockOpen(true);
+    setNoteRequest({ noteId, nonce: Date.now() });
+    setContextMenu(null);
+    setSelectionTip(null);
+  }, [annotationNotes]);
+
+  const handleArticleClick = useCallback(
+    (event) => {
+      const mark = event.target.closest?.('mark.annotation-mark');
+      if (!mark) return;
+      event.preventDefault();
+      event.stopPropagation();
+      openAnnotation(mark.dataset.noteId);
+    },
+    [openAnnotation],
+  );
 
   const saveProgress = useCallback(
     (payload) => {
@@ -634,9 +850,14 @@ export default function Reader({ bookId, book }) {
     if (!selection?.rangeCount) return;
     const rect = selection.getRangeAt(0).getBoundingClientRect();
     if (!rect.width && !rect.height) return;
+    // The browser chrome occupies the top of the viewport. When the selected
+    // text is near the top, put the action bar below it instead of under the
+    // address bar where it cannot be clicked.
+    const placeBelow = rect.top < 120;
+    const y = placeBelow ? rect.bottom + 12 : rect.top - 52;
     setSelectionTip({
-      x: Math.min(window.innerWidth - 210, Math.max(12, rect.left + rect.width / 2 - 100)),
-      y: Math.max(12, rect.top - 52),
+      x: Math.min(window.innerWidth - 250, Math.max(12, rect.left + rect.width / 2 - 110)),
+      y: Math.min(window.innerHeight - 48, Math.max(80, y)),
       text,
     });
   };
@@ -764,6 +985,7 @@ export default function Reader({ bookId, book }) {
         </div>
 
         <div className="reader-top-actions">
+          <DisplayControls inline />
           <button
             type="button"
             className="reader-action search-action"
@@ -771,7 +993,7 @@ export default function Reader({ bookId, book }) {
             title="在本书中搜索 (Ctrl+F)"
           >
             <Search size={17} />
-            <span>搜索</span>
+            <span>{translate(language, 'reader.search')}</span>
             <kbd>⌘F</kbd>
           </button>
           <button
@@ -1055,6 +1277,7 @@ export default function Reader({ bookId, book }) {
           ref={mainRef}
           onContextMenu={handleContextMenu}
           onMouseUp={handleSelection}
+          onClick={handleArticleClick}
         >
           {isPdf ? (
             <>
@@ -1183,23 +1406,23 @@ export default function Reader({ bookId, book }) {
                 <button
                   type="button"
                   className={cx(dockTab === 'ask' && 'is-active')}
-                  onClick={() => setDockTab('ask')}
+                  onClick={() => switchDockTab('ask')}
                 >
-                  <MessageCircleQuestion size={15} /> 问答
+                  <MessageCircleQuestion size={15} /> {translate(language, 'reader.qa')}
                 </button>
                 <button
                   type="button"
                   className={cx(dockTab === 'map' && 'is-active')}
-                  onClick={() => setDockTab('map')}
+                  onClick={() => switchDockTab('map')}
                 >
-                  <Network size={15} /> 导图
+                  <Network size={15} /> {translate(language, 'reader.map')}
                 </button>
                 <button
                   type="button"
                   className={cx(dockTab === 'notes' && 'is-active')}
-                  onClick={() => setDockTab('notes')}
+                  onClick={() => switchDockTab('notes')}
                 >
-                  <StickyNote size={15} /> 笔记
+                  <StickyNote size={15} /> {translate(language, 'reader.notes')}
                 </button>
               </div>
               <div className="reader-dock-head-actions">
@@ -1251,6 +1474,8 @@ export default function Reader({ bookId, book }) {
                   page={isPdf ? pdfPage : null}
                   quoteRequest={notePrompt}
                   onPromptConsumed={consumeNotePrompt}
+                  noteRequest={noteRequest}
+                  onNoteRequestConsumed={consumeNoteRequest}
                 />
               </div>
             </div>
@@ -1345,9 +1570,47 @@ export default function Reader({ bookId, book }) {
           <button type="button" onClick={() => { askSelection(selectionTip.text); setSelectionTip(null); }}>
             <MessageCircleQuestion size={14} /> 问
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMarkMenu({ x: selectionTip.x, y: selectionTip.y, text: selectionTip.text });
+              setSelectionTip(null);
+            }}
+          >
+            <Highlighter size={14} /> 标记
+          </button>
           <button type="button" onClick={() => { handleCopy(selectionTip.text); setSelectionTip(null); }}>
             复制
           </button>
+        </div>
+      ) : null}
+
+      {markMenu ? (
+        <div
+          className="annotation-menu"
+          style={{ left: Math.min(window.innerWidth - 250, Math.max(10, markMenu.x)), top: Math.max(10, markMenu.y) }}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <button type="button" className="is-underline" title="横线" onClick={() => createAnnotation(markMenu.text, 'underline')}>
+            横
+          </button>
+          <button type="button" className="is-dashed" title="虚线" onClick={() => createAnnotation(markMenu.text, 'dashed')}>
+            虚
+          </button>
+          <button type="button" className="is-bold" title="加粗" onClick={() => createAnnotation(markMenu.text, 'bold')}>
+            B
+          </button>
+          <span className="annotation-swatches">
+            {['#d9a441', '#d97979', '#7fae86', '#7e9ed6'].map((color) => (
+              <button
+                key={color}
+                type="button"
+                title="颜色标记"
+                style={{ '--swatch': color }}
+                onClick={() => createAnnotation(markMenu.text, 'color', color)}
+              />
+            ))}
+          </span>
         </div>
       ) : null}
     </div>

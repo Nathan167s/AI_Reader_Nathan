@@ -59,10 +59,32 @@ export const api = {
   testAi: () => request('/api/ai/test', { method: 'POST' }),
   getThreads: () => request('/api/threads'),
   getThread: (id) => request(`/api/threads/${id}`),
+  getLatestThread: (bookId) => request(`/api/books/${bookId}/latest-thread`),
+  getNotes: (bookId) => request(`/api/books/${bookId}/notes`),
+  getAllNotes: () => request('/api/notes'),
+  createNote: (bookId, payload) =>
+    request(`/api/books/${bookId}/notes`, { method: 'POST', body: payload }),
+  createNoteFolder: (bookId, payload) =>
+    request(`/api/books/${bookId}/note-folders`, { method: 'POST', body: payload }),
+  renameNoteFolder: (folderId, name) =>
+    request(`/api/note-folders/${folderId}`, { method: 'PATCH', body: { name } }),
+  deleteNoteFolder: (folderId) =>
+    request(`/api/note-folders/${folderId}`, { method: 'DELETE' }),
+  batchNotes: (payload) => request('/api/notes/batch', { method: 'POST', body: payload }),
+  revealNotesWord: (bookId) =>
+    request(`/api/books/${bookId}/notes/reveal`, { method: 'POST' }),
+  updateNote: (noteId, payload) =>
+    request(`/api/notes/${noteId}`, { method: 'PATCH', body: payload }),
+  deleteNote: (noteId) =>
+    request(`/api/notes/${noteId}`, { method: 'DELETE' }),
+  organizeNotes: (bookId) =>
+    request(`/api/books/${bookId}/notes/organize`, { method: 'POST' }),
   createThread: (payload = {}) =>
     request('/api/threads', { method: 'POST', body: payload }),
   updateThread: (id, payload) =>
     request(`/api/threads/${id}`, { method: 'PATCH', body: payload }),
+  truncateThread: (id, keepMessages) =>
+    request(`/api/threads/${id}/truncate`, { method: 'POST', body: { keepMessages } }),
   deleteThread: (id) => request(`/api/threads/${id}`, { method: 'DELETE' }),
   ask: (payload) => request('/api/ask', { method: 'POST', body: payload }),
   getMaps: (bookId = '') =>

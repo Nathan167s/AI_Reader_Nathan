@@ -346,10 +346,6 @@ export default function Library() {
                     <span>段问答</span>
                   </div>
                 </div>
-                <div className="desk-quote">
-                  <p>“慢一点，让一句话在心里多待一会儿。”</p>
-                  <span>— 来自书架上的示例</span>
-                </div>
                 <button type="button" className="text-link" onClick={() => navigate('/ask')}>
                   去问点什么 <ArrowRight size={14} />
                 </button>

@@ -4,7 +4,13 @@ import { Check, Eye, EyeOff, RotateCcw, Type, X } from 'lucide-react';
 
 const STORAGE_KEY = 'pagenest.display.v1';
 const SCALES = [90, 100, 110, 120];
-const DEFAULT_SETTINGS = { scale: 100, eye: false };
+const THEMES = [
+  { id: 'warm-dark', name: '暖色暗调', caption: '当前界面' },
+  { id: 'warm-light', name: '暖色亮调', caption: '纸感暖白' },
+  { id: 'academic-dark', name: '学术暗调', caption: '专业简洁' },
+  { id: 'academic-light', name: '学术亮调', caption: '研究纸面' },
+];
+const DEFAULT_SETTINGS = { scale: 100, eye: false, theme: 'academic-dark' };
 
 function normalizeSettings(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
@@ -12,6 +18,9 @@ function normalizeSettings(raw) {
   return {
     scale: SCALES.includes(parsedScale) ? parsedScale : DEFAULT_SETTINGS.scale,
     eye: source.eye === true,
+    theme: THEMES.some((item) => item.id === source.theme)
+      ? source.theme
+      : DEFAULT_SETTINGS.theme,
   };
 }
 
@@ -23,22 +32,23 @@ function readSettings() {
   }
 }
 
-export default function DisplayControls() {
+export default function DisplayControls({ inline = false }) {
   const [settings, setSettings] = useState(readSettings);
   const [open, setOpen] = useState(false);
   const dockRef = useRef(null);
   const panelRef = useRef(null);
   const triggerRef = useRef(null);
   const panelId = useId();
-  const { scale, eye } = settings;
+  const { scale, eye, theme } = settings;
 
   useLayoutEffect(() => {
     const root = document.documentElement;
     root.style.setProperty('--ui-scale', String(scale / 100));
     root.dataset.uiScale = String(scale);
+    root.dataset.theme = theme;
     if (eye) root.dataset.eye = 'on';
     else root.removeAttribute('data-eye');
-  }, [scale, eye]);
+  }, [scale, eye, theme]);
 
   useEffect(() => {
     try {
@@ -85,6 +95,10 @@ export default function DisplayControls() {
     setSettings((current) => ({ ...current, scale: next }));
   };
 
+  const chooseTheme = (next) => {
+    setSettings((current) => ({ ...current, theme: next }));
+  };
+
   const toggleEye = () => {
     setSettings((current) => ({ ...current, eye: !current.eye }));
   };
@@ -98,8 +112,8 @@ export default function DisplayControls() {
     window.requestAnimationFrame(() => triggerRef.current?.focus());
   };
 
-  return createPortal(
-    <div className="display-root">
+  const content = (
+    <div className={`display-root ${inline ? 'is-inline' : ''}`}>
       <div className="display-dock" ref={dockRef}>
         <button
           type="button"
@@ -158,6 +172,36 @@ export default function DisplayControls() {
 
           <div className="display-section">
             <div className="display-section-head">
+              <span>界面主题</span>
+              <span className="display-section-note">
+                {THEMES.find((item) => item.id === theme)?.name || '学术暗调'}
+              </span>
+            </div>
+            <div className="display-theme-grid" role="group" aria-label="界面主题">
+              {THEMES.map((item) => {
+                const active = item.id === theme;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`display-theme ${active ? 'is-active' : ''}`}
+                    onClick={() => chooseTheme(item.id)}
+                    aria-pressed={active}
+                  >
+                    <span className={`display-theme-swatch theme-${item.id}`} />
+                    <span>
+                      <strong>{item.name}</strong>
+                      <small>{item.caption}</small>
+                    </span>
+                    {active ? <Check size={12} /> : null}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="display-section">
+            <div className="display-section-head">
               <span>全局字号</span>
               <span className="display-section-note">当前 {scale}%</span>
             </div>
@@ -209,7 +253,7 @@ export default function DisplayControls() {
           </div>
         </section>
       ) : null}
-    </div>,
-    document.body,
+    </div>
   );
+  return inline ? content : createPortal(content, document.body);
 }

@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "页间 PageNest — 本地优先的阅读、问答与思维导图工作台",
+  "description": "N Pages — 本地优先的阅读、问答与思维导图工作台",
   "author": "PageNest",
   "scripts": {
     "dev": "node --watch server/index.js",
@@ -17,6 +17,7 @@
     "express": "^4.21.2",
     "iconv-lite": "^0.6.3",
     "jszip": "^3.10.1",
+    "katex": "^0.16.21",
     "lucide-react": "^0.474.0",
     "mammoth": "^1.9.0",
     "marked": "^15.0.6",

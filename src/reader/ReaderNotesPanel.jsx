@@ -116,12 +116,15 @@ export default function ReaderNotesPanel({
   page,
   quoteRequest,
   onPromptConsumed,
+  noteRequest,
+  onNoteRequestConsumed,
 }) {
   const { settings, toast } = useApp();
   const aiReady = Boolean(settings?.ai?.configured);
   const bookId = book?.id || '';
 
   const [notes, setNotes] = useState([]);
+  const [folders, setFolders] = useState([]);
   const [analysis, setAnalysis] = useState(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -132,10 +135,18 @@ export default function ReaderNotesPanel({
   const [quote, setQuote] = useState('');
   const [content, setContent] = useState('');
   const [category, setCategory] = useState('');
+  const [folderId, setFolderId] = useState('');
   const [saving, setSaving] = useState(false);
   const [organizing, setOrganizing] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [draft, setDraft] = useState({ quote: '', content: '', category: '' });
+  const [collapsedGroups, setCollapsedGroups] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('pagenest.notes.collapsedGroups.v1') || '{}');
+    } catch {
+      return {};
+    }
+  });
   const [busyId, setBusyId] = useState(null);
 
   const quoteRef = useRef(null);
@@ -158,6 +169,18 @@ export default function ReaderNotesPanel({
     }
   }, [headerCollapsed]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem('pagenest.notes.collapsedGroups.v1', JSON.stringify(collapsedGroups));
+    } catch {
+      // localStorage may be unavailable.
+    }
+  }, [collapsedGroups]);
+
+  const toggleGroup = (name) => {
+    setCollapsedGroups((current) => ({ ...current, [name]: !current[name] }));
+  };
+
   const load = useCallback(async () => {
     if (!bookId) return;
     const token = loadTokenRef.current + 1;
@@ -166,6 +189,7 @@ export default function ReaderNotesPanel({
       const data = await notesApi.list(bookId);
       if (token !== loadTokenRef.current) return;
       setNotes(Array.isArray(data?.notes) ? data.notes : []);
+      setFolders(Array.isArray(data?.folders) ? data.folders : []);
       setAnalysis(data?.analysis || null);
       setFailed(false);
       setError('');
@@ -180,6 +204,7 @@ export default function ReaderNotesPanel({
 
   useEffect(() => {
     setNotes([]);
+    setFolders([]);
     setAnalysis(null);
     setEditingId(null);
     setError('');
@@ -190,6 +215,15 @@ export default function ReaderNotesPanel({
     }
     setLoading(true);
     load();
+  }, [bookId, load]);
+
+  useEffect(() => {
+    if (!bookId) return undefined;
+    const onNotesChanged = (event) => {
+      if (!event.detail?.bookId || event.detail.bookId === bookId) load();
+    };
+    window.addEventListener('pagenest:notes-changed', onNotesChanged);
+    return () => window.removeEventListener('pagenest:notes-changed', onNotesChanged);
   }, [bookId, load]);
 
   // 右键「记笔记」/选中文字后：自动填入引文并聚焦
@@ -209,6 +243,30 @@ export default function ReaderNotesPanel({
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [quoteRequest?.nonce]);
+
+  useEffect(() => {
+    const noteId = noteRequest?.noteId;
+    if (!noteId) return;
+    const note = notes.find((item) => item.id === noteId);
+    if (!note) return;
+    setComposerOpen(true);
+    setEditingId(note.id);
+    setDraft({
+      quote: note.quote || '',
+      content: note.content || '',
+      category: note.category || '',
+      style: note.style || '',
+      color: note.color || '',
+    });
+    setError('');
+    const timer = setTimeout(() => {
+      scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      contentRef.current?.focus();
+    }, 100);
+    onNoteRequestConsumed?.();
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [noteRequest?.nonce, notes]);
 
   const sortedNotes = useMemo(
     () => [...notes].sort((a, b) => timeOf(b) - timeOf(a)),
@@ -283,7 +341,7 @@ export default function ReaderNotesPanel({
     const quoteText = quote.trim();
     const contentText = content.trim();
     if (!quoteText && !contentText) {
-      setError('写一点评论，或先摘录一段原文。');
+      setError('写一点想法，或先摘录一段原文。');
       quoteRef.current?.focus();
       return;
     }
@@ -295,6 +353,7 @@ export default function ReaderNotesPanel({
         title: deriveTitle(quoteText, contentText),
         content: contentText,
         category: category.trim(),
+        folderId: folderId || null,
         chapterIndex: Number.isInteger(chapterIndex) ? chapterIndex : null,
         chapterTitle: typeof chapterTitle === 'string' ? chapterTitle.slice(0, 120) : '',
         page: Number.isInteger(page) ? page : null,
@@ -303,7 +362,9 @@ export default function ReaderNotesPanel({
       setQuote('');
       setContent('');
       setCategory('');
+      setFolderId('');
       toast('已保存这条笔记');
+      window.dispatchEvent(new CustomEvent('pagenest:notes-changed', { detail: { bookId } }));
       load();
     } catch (err) {
       setError(err.message);
@@ -347,6 +408,8 @@ export default function ReaderNotesPanel({
       quote: note.quote || '',
       content: note.content || '',
       category: note.category === '未分类' ? '' : note.category || '',
+      style: note.style || '',
+      color: note.color || '',
     });
   };
 
@@ -355,7 +418,7 @@ export default function ReaderNotesPanel({
     const quoteText = draft.quote.trim();
     const contentText = draft.content.trim();
     if (!quoteText && !contentText) {
-      setError('笔记不能为空：留一句摘录或一段评论。');
+      setError('笔记不能为空：留一句摘录或一段想法。');
       return;
     }
     setBusyId(note.id);
@@ -374,6 +437,7 @@ export default function ReaderNotesPanel({
       }
       setEditingId(null);
       toast('笔记已更新');
+      window.dispatchEvent(new CustomEvent('pagenest:notes-changed', { detail: { bookId } }));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -391,6 +455,7 @@ export default function ReaderNotesPanel({
       setNotes((current) => current.filter((item) => item.id !== note.id));
       if (editingId === note.id) setEditingId(null);
       toast('笔记已删除');
+      window.dispatchEvent(new CustomEvent('pagenest:notes-changed', { detail: { bookId } }));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -532,7 +597,7 @@ export default function ReaderNotesPanel({
           {composerOpen ? (
             <div className="notes-panel-form">
               <label className="notes-panel-field">
-                <span>引文 / 摘录</span>
+                <span>摘录</span>
                 <textarea
                   ref={quoteRef}
                   value={quote}
@@ -544,7 +609,7 @@ export default function ReaderNotesPanel({
                 />
               </label>
               <label className="notes-panel-field">
-                <span>我的评论</span>
+                <span>想法</span>
                 <textarea
                   ref={contentRef}
                   value={content}
@@ -565,6 +630,17 @@ export default function ReaderNotesPanel({
                   aria-label="分类"
                   onChange={(event) => setCategory(event.target.value)}
                 />
+                <select
+                  className="notes-panel-folder"
+                  value={folderId}
+                  aria-label="笔记分组"
+                  onChange={(event) => setFolderId(event.target.value)}
+                >
+                  <option value="">不分组</option>
+                  {folders.map((folder) => (
+                    <option key={folder.id} value={folder.id}>{folder.name}</option>
+                  ))}
+                </select>
                 <button
                   type="button"
                   className="notes-panel-save"
@@ -610,16 +686,26 @@ export default function ReaderNotesPanel({
         ) : (
           groups.map((group) => (
             <section className="notes-panel-group" key={group.name}>
-              <header className="notes-panel-group-head">
+              <button
+                type="button"
+                className="notes-panel-group-head"
+                onClick={() => toggleGroup(group.name)}
+                aria-expanded={!collapsedGroups[group.name]}
+              >
                 <span className="notes-panel-group-name" title={group.name}>
                   {group.name}
                 </span>
                 <span className="notes-panel-group-count">{group.notes.length}</span>
-              </header>
-              {group.summary ? (
+                <ChevronDown
+                  size={13}
+                  className={cx('notes-panel-group-chevron', !collapsedGroups[group.name] && 'is-open')}
+                />
+              </button>
+              {group.summary && !collapsedGroups[group.name] ? (
                 <p className="notes-panel-group-summary">{group.summary}</p>
               ) : null}
 
+              {!collapsedGroups[group.name] ? (
               <div className="notes-panel-list">
                 {group.notes.map((note) => {
                   const isEditing = editingId === note.id;
@@ -651,7 +737,7 @@ export default function ReaderNotesPanel({
                       {isEditing ? (
                         <div className="notes-panel-edit">
                           <label className="notes-panel-field">
-                            <span>引文 / 摘录</span>
+                            <span>摘录</span>
                             <textarea
                               rows={2}
                               maxLength={4000}
@@ -662,7 +748,7 @@ export default function ReaderNotesPanel({
                             />
                           </label>
                           <label className="notes-panel-field">
-                            <span>我的评论</span>
+                            <span>想法</span>
                             <textarea
                               rows={3}
                               maxLength={8000}
@@ -761,6 +847,7 @@ export default function ReaderNotesPanel({
                   );
                 })}
               </div>
+              ) : null}
             </section>
           ))
         )}

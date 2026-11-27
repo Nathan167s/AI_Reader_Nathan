@@ -6,6 +6,7 @@ export const DEFAULT_PREFS = {
   width: 720,
   theme: 'dark',
   readingMode: 'scroll',
+  language: 'zh',
 };
 
 export const READER_THEMES = [

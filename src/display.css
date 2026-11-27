@@ -83,7 +83,7 @@ body > .modal-backdrop .modal {
 
 .display-dock {
   position: fixed;
-  right: max(14px, env(safe-area-inset-right, 0px));
+  left: max(14px, env(safe-area-inset-left, 0px));
   bottom: max(16px, calc(env(safe-area-inset-bottom, 0px) + 10px));
   display: flex;
   align-items: center;
@@ -249,7 +249,7 @@ body > .modal-backdrop .modal {
 
 .display-panel {
   position: fixed;
-  right: max(14px, env(safe-area-inset-right, 0px));
+  left: max(14px, env(safe-area-inset-left, 0px));
   bottom: 74px;
   width: 320px;
   max-width: calc(100vw - 28px);
@@ -276,7 +276,7 @@ body > .modal-backdrop .modal {
     inset 0 1px 0 rgba(255, 255, 255, 0.08);
   backdrop-filter: blur(26px) saturate(130%);
   -webkit-backdrop-filter: blur(26px) saturate(130%);
-  transform-origin: bottom right;
+  transform-origin: bottom left;
   animation: display-panel-in 0.17s cubic-bezier(0.2, 0.75, 0.25, 1) both;
   pointer-events: auto;
   scrollbar-width: thin;
@@ -552,12 +552,12 @@ body > .modal-backdrop .modal {
 
 @media (max-width: 860px) {
   .display-dock {
-    right: max(10px, env(safe-area-inset-right, 0px));
+    left: max(10px, env(safe-area-inset-left, 0px));
     bottom: calc(var(--nav-h, 66px) * var(--ui-scale, 1) + 10px);
   }
 
   .display-panel {
-    right: max(10px, env(safe-area-inset-right, 0px));
+    left: max(10px, env(safe-area-inset-left, 0px));
     bottom: calc(var(--nav-h, 66px) * var(--ui-scale, 1) + 64px);
     width: min(320px, calc(100vw - 20px));
     max-height: calc(

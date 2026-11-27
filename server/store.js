@@ -158,12 +158,27 @@ export async function saveMaps(maps) {
   await writeJson(MAPS_FILE, maps);
 }
 
+function normalizeFolders(value) {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (folder) =>
+      folder &&
+      typeof folder === 'object' &&
+      typeof folder.id === 'string' &&
+      folder.id &&
+      typeof folder.bookId === 'string' &&
+      folder.bookId,
+  );
+}
+
 export async function getNotesData() {
-  const data = await readJson(NOTES_FILE, { items: [], analyses: {} });
-  if (Array.isArray(data)) return { items: data, analyses: {} };
+  const data = await readJson(NOTES_FILE, { items: [], analyses: {}, folders: [] });
+  if (Array.isArray(data)) return { items: data, analyses: {}, folders: [] };
   return {
     items: Array.isArray(data?.items) ? data.items : [],
     analyses: data?.analyses && typeof data.analyses === 'object' ? data.analyses : {},
+    // 旧版 notes.json 没有 folders 字段，读取时迁移为空数组。
+    folders: normalizeFolders(data?.folders),
   };
 }
 
@@ -171,6 +186,8 @@ export async function saveNotesData(data) {
   await writeJson(NOTES_FILE, {
     items: Array.isArray(data?.items) ? data.items : [],
     analyses: data?.analyses && typeof data.analyses === 'object' ? data.analyses : {},
+    // 保存时保留文件夹（含自动章节文件夹）。
+    folders: normalizeFolders(data?.folders),
   });
 }
 

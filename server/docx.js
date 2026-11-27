@@ -57,7 +57,77 @@ function stylesXml() {
 </w:styles>`;
 }
 
-function documentXml(bookTitle, notes, { overview = '', categories = [] } = {}) {
+function folderHeading(folder) {
+  const name = String(folder?.name || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (folder?.kind === 'chapter' && Number.isInteger(folder.chapterIndex)) {
+    const fallback = `第 ${folder.chapterIndex + 1} 章`;
+    if (!name) return fallback;
+    if (/^第\s*[0-9一二三四五六七八九十百千零〇]+\s*[章页]/.test(name)) return name;
+    return `${fallback} · ${name}`;
+  }
+  return name || '未分组';
+}
+
+function noteLocation(note, folder) {
+  if (Number.isInteger(note.page) && note.page > 0) return `第 ${note.page} 页`;
+  const chapter = String(note.chapterTitle || '').trim();
+  if (chapter) return chapter;
+  if (folder?.kind === 'chapter' && Number.isInteger(folder.chapterIndex)) {
+    return folder.name || `第 ${folder.chapterIndex + 1} 章`;
+  }
+  return '';
+}
+
+function renderNote(note, folder, bookTitle) {
+  const parts = [];
+  const heading = note.aiTitle || note.title || note.quote?.slice(0, 26) || '笔记';
+  parts.push(paragraph(heading, { style: 'Heading2' }));
+  if (note.quote) {
+    parts.push(paragraph(`“${note.quote}”`, { style: 'Quote' }));
+  }
+  if (note.content) {
+    if (note.quote) {
+      parts.push(paragraph('想法', { bold: true, color: '3A5548', size: 19, after: 60 }));
+    }
+    parts.push(multiParagraph(note.content));
+  }
+  if (note.aiSummary) {
+    parts.push(
+      paragraph(`AI 整理：${note.aiSummary}`, {
+        color: '3A5548',
+        size: 20,
+        italic: true,
+      }),
+    );
+  }
+  const location = noteLocation(note, folder);
+  if (note.quote || location) {
+    parts.push(
+      paragraph(
+        `—— 《${note.bookTitle || bookTitle}》${location ? ` · ${location}` : ''}`,
+        { style: 'Source' },
+      ),
+    );
+  }
+  return parts.join('');
+}
+
+function sectionPositionFor(note, folder) {
+  if (folder?.kind === 'custom') return null;
+  const chapterIndex =
+    folder?.kind === 'chapter' && Number.isInteger(folder.chapterIndex)
+      ? folder.chapterIndex
+      : Number.isInteger(note.chapterIndex)
+        ? note.chapterIndex
+        : null;
+  if (chapterIndex !== null) return { type: 'chapter', key: chapterIndex };
+  if (Number.isInteger(note.page) && note.page > 0) return { type: 'page', key: note.page };
+  return { type: 'none', key: 0 };
+}
+
+function documentXml(bookTitle, notes, { overview = '', categories = [], folders = [] } = {}) {
   const parts = [];
   parts.push(paragraph(bookTitle, { style: 'Title' }));
   parts.push(
@@ -71,53 +141,83 @@ function documentXml(bookTitle, notes, { overview = '', categories = [] } = {}) 
     parts.push(multiParagraph(overview, { size: 22 }));
   }
 
-  const groups = new Map();
-  for (const note of notes) {
-    const key = note.category || '未分类';
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(note);
+  const allNotes = Array.isArray(notes) ? notes : [];
+  const folderList = (Array.isArray(folders) ? folders : []).filter(
+    (folder) => folder && folder.id,
+  );
+  const folderById = new Map(folderList.map((folder) => [folder.id, folder]));
+  const chapterFolderByIndex = new Map(
+    folderList
+      .filter((folder) => folder.kind === 'chapter' && Number.isInteger(folder.chapterIndex))
+      .map((folder) => [folder.chapterIndex, folder]),
+  );
+  const chapterGroups = new Map();
+  const pageGroups = new Map();
+  const customGroups = new Map(
+    folderList.filter((folder) => folder.kind === 'custom').map((folder) => [folder.id, []]),
+  );
+  const unpositioned = [];
+
+  // notes 已完成稳定排序，这里保持顺序，只按文件夹/章节分组。
+  for (const note of allNotes) {
+    const folder = note.folderId ? folderById.get(note.folderId) : null;
+    if (folder?.kind === 'custom') {
+      customGroups.get(folder.id).push(note);
+      continue;
+    }
+    const position = sectionPositionFor(note, folder);
+    if (position.type === 'chapter') {
+      if (!chapterGroups.has(position.key)) {
+        chapterGroups.set(position.key, {
+          folder:
+            chapterFolderByIndex.get(position.key) ||
+            (folder?.kind === 'chapter' ? folder : null),
+          notes: [],
+        });
+      }
+      chapterGroups.get(position.key).notes.push(note);
+    } else if (position.type === 'page') {
+      if (!pageGroups.has(position.key)) {
+        pageGroups.set(position.key, { folder, notes: [] });
+      }
+      pageGroups.get(position.key).notes.push(note);
+    } else {
+      unpositioned.push(note);
+    }
   }
 
-  const orderedCategories = [
-    ...categories.map((category) => category.name).filter(Boolean),
-    ...[...groups.keys()].filter((name) => !categories.some((category) => category.name === name)),
-  ];
+  const sections = [];
+  for (const index of [...chapterGroups.keys()].sort((a, b) => a - b)) {
+    const group = chapterGroups.get(index);
+    const title =
+      (group.folder && folderHeading(group.folder)) ||
+      String(group.notes[0]?.chapterTitle || '').trim() ||
+      `第 ${index + 1} 章`;
+    sections.push({ title, folder: group.folder, notes: group.notes });
+  }
+  for (const page of [...pageGroups.keys()].sort((a, b) => a - b)) {
+    const group = pageGroups.get(page);
+    const title = String(group.notes[0]?.chapterTitle || '').trim() || `第 ${page} 页`;
+    sections.push({ title, folder: group.folder, notes: group.notes });
+  }
+  for (const folder of folderList) {
+    if (folder.kind !== 'custom') continue;
+    const list = customGroups.get(folder.id) || [];
+    if (!list.length) continue;
+    sections.push({ title: folderHeading(folder), folder, notes: list });
+  }
+  if (unpositioned.length) {
+    sections.push({ title: '未分组笔记', folder: null, notes: unpositioned });
+  }
 
-  let first = true;
-  for (const category of orderedCategories) {
-    const list = groups.get(category);
-    if (!list?.length) continue;
-    if (!first) parts.push(pageBreak());
-    first = false;
-    parts.push(paragraph(category, { style: 'Heading1' }));
-    const categoryMeta = categories.find((item) => item.name === category);
-    if (categoryMeta?.summary) {
-      parts.push(multiParagraph(categoryMeta.summary, { color: '666666', size: 20 }));
-    }
-    for (const note of list) {
-      const heading = note.aiTitle || note.title || note.quote?.slice(0, 26) || '笔记';
-      parts.push(paragraph(heading, { style: 'Heading2' }));
-      if (note.content) parts.push(multiParagraph(note.content));
-      if (note.quote) {
-        parts.push(paragraph(`“${note.quote}”`, { style: 'Quote' }));
-        const location = note.page
-          ? `第 ${note.page} 页`
-          : note.chapterTitle || '原文';
-        parts.push(paragraph(`—— 《${note.bookTitle || bookTitle}》 · ${location}`, { style: 'Source' }));
-      }
-      if (note.aiSummary) {
-        parts.push(
-          paragraph(`AI 整理：${note.aiSummary}`, {
-            color: '3A5548',
-            size: 20,
-            italic: true,
-          }),
-        );
-      }
+  for (const section of sections) {
+    parts.push(paragraph(section.title, { style: 'Heading1' }));
+    for (const note of section.notes) {
+      parts.push(renderNote(note, section.folder, bookTitle));
     }
   }
 
-  if (!notes.length) {
+  if (!allNotes.length) {
     parts.push(paragraph('还没有笔记。在阅读器里选中文字或打开笔记侧栏开始记录。', { color: '777777' }));
   }
 
@@ -125,7 +225,7 @@ function documentXml(bookTitle, notes, { overview = '', categories = [] } = {}) 
 <w:document xmlns:w="${NS_W}"><w:body>${parts.join('')}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1600" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`;
 }
 
-export async function buildNotesDocx({ bookTitle, notes, overview = '', categories = [] }) {
+export async function buildNotesDocx({ bookTitle, notes, overview = '', categories = [], folders = [] }) {
   const zip = new JSZip();
   zip.file(
     '[Content_Types].xml',
@@ -153,7 +253,7 @@ export async function buildNotesDocx({ bookTitle, notes, overview = '', categori
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>',
   );
   zip.file('word/styles.xml', stylesXml());
-  zip.file('word/document.xml', documentXml(bookTitle, notes, { overview, categories }));
+  zip.file('word/document.xml', documentXml(bookTitle, notes, { overview, categories, folders }));
   zip.file(
     'docProps/core.xml',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>

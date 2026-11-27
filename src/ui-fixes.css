@@ -14,83 +14,84 @@
   color: var(--muted);
 }
 
-/* Keep the floating display dock away from functional corners on large screens. */
-/* Dedicated right rail: the controls own this strip instead of overlaying content. */
-@media (min-width: 981px) {
-  :root {
-    --display-rail: 52px;
-  }
+/* Inline display controls live in the reader top bar, immediately left of
+   Search. This removes the floating dock from the reading surface entirely. */
+.display-root.is-inline {
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  display: flex;
+  align-items: center;
+}
 
-  .app-shell {
-    padding-right: var(--display-rail);
-  }
+.display-root.is-inline .display-dock {
+  position: relative;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  left: auto;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  width: auto;
+  min-height: 0;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--paper-2) 80%, transparent);
+  box-shadow: none;
+  transform: none;
+}
 
-  .display-root::before {
-    content: "";
-    position: fixed;
-    z-index: -1;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    width: calc(var(--display-rail) * var(--ui-scale, 1));
-    border-left: 1px solid var(--line);
-    background: var(--paper);
-  }
-  .display-dock {
-    top: 10px;
-    right: 8px;
-    bottom: auto;
-    width: 36px;
-    min-height: 0;
-    padding: 6px 0;
-    flex-direction: column;
-    gap: 6px;
-    border-radius: 12px;
-  }
+.display-root.is-inline .display-eye {
+  flex-direction: row;
+  width: auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 7px;
+  gap: 4px;
+  border-radius: 6px;
+}
 
-  .display-eye {
-    flex-direction: column;
-    width: 100%;
-    min-width: 0;
-    padding: 6px 1px;
-    gap: 1px;
-    border-radius: 8px;
-  }
+.display-root.is-inline .display-eye-label {
+  font-size: 9px;
+}
 
-  .display-eye-label {
-    font-size: 8px;
-  }
+.display-root.is-inline .display-eye-state,
+.display-root.is-inline .display-switch,
+.display-root.is-inline .display-dock-divider {
+  display: none;
+}
 
-  .display-eye-state {
-    display: block;
-    font-size: 7px;
-    line-height: 1;
-  }
+.display-root.is-inline .display-aa {
+  width: auto;
+  min-width: 32px;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 6px;
+}
 
-  .display-switch,
-  .display-dock-divider {
-    display: none;
-  }
+.display-root.is-inline .display-aa-text {
+  display: inline;
+  font-size: 8px;
+}
 
-  .display-aa {
-    width: 100%;
-    min-width: 0;
-    height: 28px;
-    padding: 0;
-    justify-content: center;
-    gap: 2px;
-  }
+.display-root.is-inline .display-panel {
+  position: fixed;
+  top: 64px;
+  right: 18px;
+  bottom: auto;
+  left: auto;
+  transform: none;
+  transform-origin: top right;
+}
 
-  .display-aa-text {
-    display: inline;
-    font-size: 7px;
-    line-height: 1;
-  }
-
-  .display-panel {
-    top: 10px;
-    right: calc(var(--display-rail) + 8px);
-    bottom: auto;
+@media (max-width: 860px) {
+  .display-root.is-inline .display-panel {
+    top: 54px;
+    right: 10px;
+    max-height: calc(100dvh - 70px);
   }
 }
 
@@ -99,7 +100,14 @@
   body:has(.ask-page) .display-dock,
   body:has(.reader-dock:not(.is-hidden)) .display-dock {
     bottom: calc(var(--nav-h, 66px) * var(--ui-scale, 1) + 112px);
-    right: 10px;
+    left: max(10px, env(safe-area-inset-left, 0px));
+    right: auto;
+  }
+
+  body:has(.ask-page) .display-panel,
+  body:has(.reader-dock:not(.is-hidden)) .display-panel {
+    bottom: calc(var(--nav-h, 66px) * var(--ui-scale, 1) + 166px);
+    max-height: calc(100dvh - var(--nav-h, 66px) * var(--ui-scale, 1) - 180px);
   }
 }
 

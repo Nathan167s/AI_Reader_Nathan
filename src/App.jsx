@@ -3,12 +3,13 @@ import { AppContext } from './context.jsx';
 import { api } from './api.js';
 import { navigate, parseRoute } from './utils.js';
 import { loadPrefs, persistPrefs } from './prefs.js';
+import { localizeDom } from './i18n.js';
 import Sidebar from './components/Sidebar.jsx';
 import ImportDialog from './components/ImportDialog.jsx';
-import DisplayControls from './components/DisplayControls.jsx';
 import Library from './pages/Library.jsx';
 import Reader from './pages/Reader.jsx';
 import Ask from './pages/Ask.jsx';
+import Notes from './pages/Notes.jsx';
 import Maps from './pages/Maps.jsx';
 import MapEditor from './pages/MapEditor.jsx';
 import Concepts from './pages/Concepts.jsx';
@@ -19,10 +20,10 @@ function BrandLoader({ error, onRetry }) {
   return (
     <div className="boot-screen">
       <div className={`boot-mark ${error ? 'is-error' : ''}`}>
-        <span>页</span>
+        <span>N</span>
         <i />
       </div>
-      <h1>页间 <em>PageNest</em></h1>
+      <h1>N Pages</h1>
       {error ? (
         <>
           <p className="boot-error">{error}</p>
@@ -85,8 +86,28 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem('pagenest.display.v1') || '{}');
+      const theme = ['warm-dark', 'warm-light', 'academic-dark', 'academic-light'].includes(stored.theme)
+        ? stored.theme
+        : 'academic-dark';
+      document.documentElement.dataset.theme = theme;
+    } catch {
+      document.documentElement.dataset.theme = 'academic-dark';
+    }
+  }, []);
+
+  useEffect(() => {
     persistPrefs(prefs);
+    document.documentElement.lang = prefs.language === 'en' ? 'en' : 'zh-CN';
   }, [prefs]);
+
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      localizeDom(document.querySelector('.app-shell'), prefs.language);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [prefs.language, route.path, data]);
 
   const toast = useCallback((message, type = 'info') => {
     const id = `${Date.now()}-${Math.random()}`;
@@ -133,6 +154,19 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [route.path]);
 
+  useEffect(() => {
+    const onExternalLink = (event) => {
+      const anchor = event.target.closest?.('a[href]');
+      if (!anchor || anchor.target === '_blank') return;
+      const href = anchor.getAttribute('href') || '';
+      if (!/^https?:\/\//i.test(href)) return;
+      event.preventDefault();
+      window.open(href, '_blank', 'noopener,noreferrer');
+    };
+    document.addEventListener('click', onExternalLink);
+    return () => document.removeEventListener('click', onExternalLink);
+  }, []);
+
   useEffect(() => () => window.clearTimeout(timerRef.current), []);
 
   const currentBook = useMemo(() => {
@@ -177,6 +211,8 @@ export default function App() {
     );
   } else if (root === 'ask') {
     page = <Ask />;
+  } else if (root === 'notes') {
+    page = <Notes bookId={route.parts[1] || ''} />;
   } else if (root === 'maps' && route.parts[1]) {
     page = <MapEditor key={route.parts[1]} mapId={route.parts[1]} />;
   } else if (root === 'maps') {
@@ -197,7 +233,6 @@ export default function App() {
         <Sidebar current={root} />
         <main className="app-content">{page}</main>
       </div>
-      <DisplayControls />
       <ImportDialog
         open={importOpen}
         onClose={() => setImportOpen(false)}

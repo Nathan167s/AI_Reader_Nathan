@@ -507,10 +507,10 @@ export default function Ask() {
                     </div>
                   ) : (
                     <div className="assistant-message">
-                      <div className="assistant-avatar">页</div>
+                      <div className="assistant-avatar">N</div>
                       <div className="assistant-body">
                         <div className="assistant-meta">
-                          <span>页间</span>
+                          <span>N Pages</span>
                           <span className={cx('answer-mode', message.mode === 'ai' ? 'is-ai' : '')}>
                             {message.qaMode === 'free' ? '自由拓展' : '严格素材'} · {message.mode === 'ai' ? <><Sparkles size={11} /> AI 回答</> : '本地检索'}
                           </span>
@@ -533,9 +533,9 @@ export default function Ask() {
               {sending ? (
                 <div className="message message-assistant">
                   <div className="assistant-message">
-                    <div className="assistant-avatar">页</div>
+                    <div className="assistant-avatar">N</div>
                     <div className="assistant-body">
-                      <div className="assistant-meta"><span>页间</span><span className="answer-mode">正在翻书</span></div>
+                      <div className="assistant-meta"><span>N Pages</span><span className="answer-mode">正在翻书</span></div>
                       <div className="typing-bubble">
                         <span /><span /><span />
                       </div>

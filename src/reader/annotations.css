@@ -1,0 +1,109 @@
+mark.annotation-mark {
+  padding: 0 1px;
+  border-radius: 2px;
+  color: inherit;
+  background: transparent;
+  cursor: inherit;
+  text-decoration-color: var(--note-color, #c9a227);
+}
+
+mark.annotation-mark.style-underline {
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+}
+
+mark.annotation-mark.style-dashed {
+  text-decoration: underline dashed;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+}
+
+mark.annotation-mark.style-bold {
+  font-weight: 700;
+}
+
+mark.annotation-mark.style-color {
+  background: var(--note-color, rgba(201, 162, 39, 0.22));
+}
+
+.annotation-menu {
+  position: fixed;
+  z-index: 260;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper-2);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.32);
+}
+
+.annotation-menu button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-serif);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.annotation-menu button:hover {
+  background: var(--paper-3);
+}
+
+.annotation-menu .is-underline {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.annotation-menu .is-dashed {
+  text-decoration: underline dashed;
+  text-underline-offset: 3px;
+}
+
+.annotation-menu .is-bold {
+  font-weight: 800;
+}
+
+.annotation-swatches {
+  display: flex;
+  gap: 3px;
+  margin-left: 3px;
+  padding-left: 5px;
+  border-left: 1px solid var(--line);
+}
+
+.annotation-swatches button {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: var(--swatch);
+}
+
+.annotation-note-hint {
+  position: fixed;
+  z-index: 260;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--paper-2);
+  color: var(--muted);
+  font-size: 10px;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+}
+
+@media (max-width: 860px) {
+  .annotation-menu {
+    max-width: calc(100vw - 20px);
+  }
+}

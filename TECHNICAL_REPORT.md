@@ -1,8 +1,8 @@
-# 页间 PageNest 技术报告
+# N Pages 技术报告
 
 ## 一、项目定位
 
-页间是一个**本地优先的阅读工作台**。它把书籍导入、阅读、AI 问答和思维导图放在同一个界面里：阅读时不需要跳转到独立页面，问答与导图以侧边模块的形式挂在正文右侧；所有书籍、问答、导图和设置默认保存在本机 `data/` 目录。
+N Pages 是一个**本地优先的阅读工作台**。它把书籍导入、阅读、AI 问答和思维导图放在同一个界面里：阅读时不需要跳转到独立页面，问答与导图以侧边模块的形式挂在正文右侧；所有书籍、问答、导图和设置默认保存在本机 `data/` 目录。
 
 技术目标有三个：
 
@@ -218,3 +218,5 @@ PDF 阅读使用 PDF.js 渲染 Canvas，并根据文本项坐标生成绝对定�
 9. 启动 `launcher.js`，由它启动 `server/index.js` 并打开 `http://127.0.0.1:4173`。
 
 整个安装只写项目 `runtime/` 目录，不写注册表、不修改 PATH、不需要管理员权限。除清空 `ai.apiKey` 外，不会修改 `data/` 中的书籍、笔记或问答数据。
+
+`launcher.js` 的冷启动策略：启动服务后最多等待 90 秒（旧版为 12 秒），在此期间轮询 `/api/health`；服务就绪后先运行 `open-browser.ps1`，用 Edge/Chrome 的 `--app` 模式打开独立窗口，失败再回退到 Explorer、默认浏览器、`rundll32`。窗口打开后由 `focus-browser.ps1` 短暂置顶并把标题含 PageNest 的窗口切到前台。启动过程写入 `runtime/launcher.log`，服务端 stdout/stderr 写入 `runtime/server-out.log` 和 `runtime/server-err.log`，失败时弹出错误框。

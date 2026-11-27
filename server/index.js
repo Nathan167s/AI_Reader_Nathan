@@ -2,6 +2,7 @@ import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import multer from 'multer';
 import {
@@ -50,7 +51,19 @@ import {
 import { callAI, resolveAi, testAIConnection } from './ai.js';
 import { searchForQuestion } from './search.js';
 import { buildNotesDocx } from './docx.js';
-import { noteSummary, createNote, organizeBookNotes, groupNotesForExport } from './notes.js';
+import {
+  FOLDER_NAME_MAX,
+  bookFolders,
+  createNote,
+  defaultFolderId,
+  ensureChapterFolders,
+  hasOwn,
+  noteSummary,
+  organizeBookNotes,
+  safeNotesFileName,
+  sortNotesForBook,
+  validFolderForBook,
+} from './notes.js';
 import { generateConceptTree, summarizeConcept, normalizeConceptRoot } from './concepts.js';
 import { seedIfNeeded } from './seed.js';
 
@@ -58,10 +71,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4173);
 const HOST = process.env.HOST || '127.0.0.1';
 const DIST_DIR = path.join(ROOT, 'dist');
+const UPLOAD_DIR = path.join(DATA_DIR, '.uploads');
 const ALLOWED_EXT = new Set(['.txt', '.md', '.markdown', '.pdf', '.docx', '.doc', '.html', '.htm', '.epub']);
 const PALETTES = 6;
 
 await ensureDirs();
+await fs.mkdir(UPLOAD_DIR, { recursive: true });
 await seedIfNeeded();
 
 const app = express();
@@ -70,7 +85,13 @@ app.use(express.json({ limit: '32mb' }));
 app.use(express.urlencoded({ extended: false, limit: '2mb' }));
 
 const upload = multer({
-  storage: multer.memoryStorage(),
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, UPLOAD_DIR),
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname || '').toLowerCase();
+      cb(null, `${Date.now()}-${crypto.randomUUID()}${ext}`);
+    },
+  }),
   limits: { fileSize: 60 * 1024 * 1024, files: 1 },
 });
 
@@ -203,33 +224,101 @@ async function findBook(id) {
   return { book, books };
 }
 
+async function readBookContent(bookId) {
+  try {
+    return await getBookContent(bookId);
+  } catch (err) {
+    console.warn(`[notes] 读取书籍正文失败 ${bookId}: ${err.message}`);
+    return null;
+  }
+}
+
+/**
+ * 读取 notes.json，并确保满足条件的书籍已有自动章节文件夹。
+ * 返回本次读取的数据和书籍正文；正文读取失败时仍可创建兜底名称的文件夹。
+ */
+async function ensureBookChapterFolders(book) {
+  const content = await readBookContent(book.id);
+  return withLock('notes', async () => {
+    const data = await getNotesData();
+    const { changed } = ensureChapterFolders(data, book, content);
+    if (changed) await saveNotesData(data);
+    return { data, content };
+  });
+}
+
+function notesPayloadForBook(data, book, content) {
+  return {
+    notes: sortNotesForBook(
+      data.items.filter((note) => note.bookId === book.id),
+      content,
+    ),
+    folders: bookFolders(data.folders, book.id),
+    analysis: data.analyses[book.id] || null,
+  };
+}
+
+async function allNotesPayload() {
+  const [data, books] = await Promise.all([getNotesData(), getLibrary()]);
+  const summaries = new Map();
+  await Promise.all(
+    (Array.isArray(books) ? books : []).map(async (book) => {
+      const content = await readBookContent(book.id);
+      const entries = sortNotesForBook(
+        data.items.filter((note) => note.bookId === book.id),
+        content,
+      );
+      for (const entry of entries) summaries.set(entry.id, entry);
+    }),
+  );
+  return {
+    notes: data.items
+      .slice()
+      .sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0))
+      .map((note) => summaries.get(note.id) || noteSummary(note)),
+    folders: data.folders,
+  };
+}
+
 async function refreshNotesWord(bookId) {
   const books = (await getLibrary()) || [];
   const book = books.find((item) => item.id === bookId);
-  const filePath = path.join(NOTES_WORD_DIR, `${bookId}.docx`);
   if (!book) return null;
+  // 每本书只生成一个 docx：安全书名_notes.docx（不含 bookId）。
+  const fileName = safeNotesFileName(book.title);
+  const filePath = path.join(NOTES_WORD_DIR, fileName);
+  const legacyPath = path.join(NOTES_WORD_DIR, `${bookId}.docx`);
   const data = await getNotesData();
   const notes = data.items.filter((note) => note.bookId === bookId);
   if (!notes.length) {
     await fs.rm(filePath, { force: true }).catch(() => {});
+    if (legacyPath !== filePath) await fs.rm(legacyPath, { force: true }).catch(() => {});
     return null;
   }
-  const grouped = groupNotesForExport(notes, data.analyses[bookId]);
+  const content = await readBookContent(bookId);
+  const summaries = sortNotesForBook(notes, content);
+  const folders = bookFolders(data.folders, bookId);
   const buffer = await buildNotesDocx({
     bookTitle: book.title,
-    notes: grouped.notes,
-    overview: grouped.overview,
-    categories: grouped.categories,
+    notes: summaries,
+    overview: data.analyses[bookId]?.overview || '',
+    categories: data.analyses[bookId]?.categories || [],
+    folders,
   });
   await fs.writeFile(filePath, buffer);
-  return { buffer, filePath };
+  // 清理旧版以 bookId 命名的导出文件，保证每本书只有一个 docx。
+  if (legacyPath !== filePath) await fs.rm(legacyPath, { force: true }).catch(() => {});
+  return { buffer, filePath, fileName };
 }
 
-async function commitBook({ content, id, rawBuffer, filename, sourceType, sourceUrl }) {
+async function commitBook({ content, id, rawBuffer, rawFile, rawSize, filename, sourceType, sourceUrl }) {
   const safeFilename = fixOriginalName(filename);
   let sourceFile = '';
-  if (rawBuffer) {
-    const ext = path.extname(safeFilename).toLowerCase();
+  const ext = path.extname(safeFilename).toLowerCase();
+  if (rawFile) {
+    sourceFile = `${id}${ext}`;
+    await fs.copyFile(rawFile, path.join(FILES_DIR, sourceFile));
+  } else if (rawBuffer) {
     sourceFile = `${id}${ext}`;
     await fs.writeFile(path.join(FILES_DIR, sourceFile), rawBuffer);
   }
@@ -237,7 +326,7 @@ async function commitBook({ content, id, rawBuffer, filename, sourceType, source
   const meta = makeBookMeta({
     id,
     content,
-    size: rawBuffer?.length || Buffer.byteLength(content.text, 'utf8'),
+    size: rawSize || rawBuffer?.length || Buffer.byteLength(content.text, 'utf8'),
     sourceFile,
     sourceUrl,
     sourceType,
@@ -317,25 +406,34 @@ app.post(
     if (!req.file) fail(400, 'NO_FILE', '请选择要导入的文件');
     const filename = fixOriginalName(req.file.originalname);
     const ext = path.extname(filename).toLowerCase();
-    if (!ALLOWED_EXT.has(ext)) {
-      fail(400, 'UNSUPPORTED_FORMAT', '暂不支持这个格式。支持 TXT、Markdown、PDF、Word、HTML、EPUB。');
-    }
-    const id = newId();
-    let content;
+    const tempPath = req.file.path;
     try {
-      content = await parseUpload({ buffer: req.file.buffer, filename, bookId: id });
-    } catch (err) {
-      await fs.rm(path.join(ASSETS_DIR, id), { recursive: true, force: true }).catch(() => {});
-      throw err;
+      if (!ALLOWED_EXT.has(ext)) {
+        fail(400, 'UNSUPPORTED_FORMAT', '暂不支持这个格式。支持 TXT、Markdown、PDF、Word、HTML、EPUB。');
+      }
+      const id = newId();
+      // The upload lives on disk. Read it once for parsing, then always remove
+      // the temporary file; the original is copied directly into data/files.
+      const buffer = await fs.readFile(tempPath);
+      let content;
+      try {
+        content = await parseUpload({ buffer, filename, bookId: id });
+      } catch (err) {
+        await fs.rm(path.join(ASSETS_DIR, id), { recursive: true, force: true }).catch(() => {});
+        throw err;
+      }
+      const meta = await commitBook({
+        content,
+        id,
+        rawFile: tempPath,
+        rawSize: req.file.size,
+        filename,
+        sourceType: 'upload',
+      });
+      res.status(201).json({ book: meta });
+    } finally {
+      await fs.rm(tempPath, { force: true }).catch(() => {});
     }
-    const meta = await commitBook({
-      content,
-      id,
-      rawBuffer: req.file.buffer,
-      filename,
-      sourceType: ext === '.pdf' || ext === '.epub' ? 'upload' : 'upload',
-    });
-    res.status(201).json({ book: meta });
   }),
 );
 
@@ -526,17 +624,18 @@ app.get(
 /* ------------------------------------------------------------------ */
 
 app.get(
+  '/api/notes',
+  asyncRoute(async (_req, res) => {
+    res.json(await allNotesPayload());
+  }),
+);
+
+app.get(
   '/api/books/:id/notes',
   asyncRoute(async (req, res) => {
     const { book } = await findBook(req.params.id);
-    const data = await getNotesData();
-    res.json({
-      notes: data.items
-        .filter((note) => note.bookId === book.id)
-        .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt))
-        .map(noteSummary),
-      analysis: data.analyses[book.id] || null,
-    });
+    const { data, content } = await ensureBookChapterFolders(book);
+    res.json(notesPayloadForBook(data, book, content));
   }),
 );
 
@@ -544,43 +643,178 @@ app.post(
   '/api/books/:id/notes',
   asyncRoute(async (req, res) => {
     const { book } = await findBook(req.params.id);
-    const quote = String(req.body?.quote || '').trim();
-    const content = String(req.body?.content || '').trim();
+    const body = req.body || {};
+    const quote = String(body.quote || '').trim();
+    const content = String(body.content || '').trim();
     if (!quote && !content) fail(400, 'EMPTY_NOTE', '请写一点内容或摘录一段原文');
-    const note = createNote(req.body || {}, book);
-    await withLock('notes', async () => {
+    const chapterIndex = Number.isInteger(body.chapterIndex) ? body.chapterIndex : null;
+    const bookContent = await readBookContent(book.id);
+    const created = await withLock('notes', async () => {
       const data = await getNotesData();
+      ensureChapterFolders(data, book, bookContent);
+      let folderId = defaultFolderId(book, data.folders, chapterIndex);
+      // folderId 只有是这本书的有效文件夹时才采用；null / 无效值一律回退默认。
+      if (typeof body.folderId === 'string' && body.folderId) {
+        const folder = validFolderForBook(data.folders, book.id, body.folderId);
+        if (folder) folderId = folder.id;
+      }
+      const note = createNote(body, book, folderId);
       data.items.unshift(note);
       delete data.analyses[book.id];
       await saveNotesData(data);
+      return { note, data };
     });
     await refreshNotesWord(book.id).catch((err) => {
       console.warn('[notes-word]', err.message);
     });
-    res.status(201).json({ note: noteSummary(note) });
+    const summary =
+      sortNotesForBook(
+        created.data.items.filter((note) => note.bookId === book.id),
+        bookContent,
+      ).find((note) => note.id === created.note.id) || noteSummary(created.note);
+    res.status(201).json({ note: summary });
+  }),
+);
+
+app.post(
+  '/api/notes/batch',
+  asyncRoute(async (req, res) => {
+    const body = req.body || {};
+    if (!Array.isArray(body.ids)) fail(400, 'INVALID_IDS', 'ids 必须是数组');
+    if (body.ids.length > 200) fail(400, 'BATCH_TOO_MANY', '一次最多操作 200 条笔记');
+    const action = String(body.action || '');
+    if (!['delete', 'move', 'copy'].includes(action)) {
+      fail(400, 'INVALID_ACTION', 'action 必须是 delete、move 或 copy');
+    }
+    const ids = new Set(body.ids.filter((id) => typeof id === 'string' && id));
+    const targetProvided = hasOwn(body, 'folderId');
+    const targetFolderId =
+      targetProvided && body.folderId !== null && body.folderId !== undefined && body.folderId !== ''
+        ? String(body.folderId)
+        : null;
+    const affectedBooks = new Set();
+
+    await withLock('notes', async () => {
+      const data = await getNotesData();
+      const found = data.items.filter((note) => ids.has(note.id));
+      if (!found.length) return;
+      const selected = new Set(found.map((note) => note.id));
+      const books = new Set(found.map((note) => note.bookId));
+
+      if (action === 'delete') {
+        data.items = data.items.filter((note) => !selected.has(note.id));
+        for (const bookId of books) {
+          delete data.analyses[bookId];
+          affectedBooks.add(bookId);
+        }
+        await saveNotesData(data);
+        return;
+      }
+
+      if (action === 'move') {
+        if (books.size > 1) fail(400, 'MIXED_BOOKS', '批量移动的笔记必须属于同一本书');
+        const bookId = [...books][0];
+        let folderId = null;
+        if (targetFolderId) {
+          const folder = data.folders.find((item) => item.id === targetFolderId);
+          if (!folder) fail(404, 'FOLDER_NOT_FOUND', '目标文件夹不存在');
+          if (folder.bookId !== bookId) {
+            fail(400, 'FOLDER_BOOK_MISMATCH', '目标文件夹不属于这些笔记所在的书');
+          }
+          folderId = folder.id;
+        }
+        const now = new Date().toISOString();
+        for (const note of data.items) {
+          if (!selected.has(note.id)) continue;
+          note.folderId = folderId;
+          note.updatedAt = now;
+        }
+        if (bookId) affectedBooks.add(bookId);
+        await saveNotesData(data);
+        return;
+      }
+
+      // copy：生成新 id，createdAt / updatedAt 使用当前时间，其余字段复制。
+      let targetFolder = null;
+      if (targetFolderId) {
+        targetFolder = data.folders.find((item) => item.id === targetFolderId);
+        if (!targetFolder) fail(404, 'FOLDER_NOT_FOUND', '目标文件夹不存在');
+        if (books.size > 1) fail(400, 'MIXED_BOOKS', '批量复制到指定文件夹的笔记必须属于同一本书');
+        if ([...books][0] !== targetFolder.bookId) {
+          fail(400, 'FOLDER_BOOK_MISMATCH', '目标文件夹不属于这些笔记所在的书');
+        }
+      }
+      const now = new Date().toISOString();
+      const copies = found.map((note) => ({
+        ...note,
+        id: crypto.randomUUID(),
+        folderId: targetFolder
+          ? targetFolder.id
+          : targetProvided
+            ? null
+            : typeof note.folderId === 'string' && note.folderId
+              ? note.folderId
+              : null,
+        createdAt: now,
+        updatedAt: now,
+      }));
+      data.items.push(...copies);
+      for (const copy of copies) affectedBooks.add(copy.bookId);
+      await saveNotesData(data);
+    });
+
+    await Promise.all(
+      [...affectedBooks].map((bookId) =>
+        refreshNotesWord(bookId).catch((err) => {
+          console.warn('[notes-word]', err.message);
+        }),
+      ),
+    );
+    res.json(await allNotesPayload());
   }),
 );
 
 app.patch(
   '/api/notes/:id',
   asyncRoute(async (req, res) => {
+    const body = req.body || {};
     const updated = await withLock('notes', async () => {
       const data = await getNotesData();
       const note = data.items.find((item) => item.id === req.params.id);
       if (!note) fail(404, 'NOTE_NOT_FOUND', '笔记不存在');
-      if (typeof req.body?.quote === 'string') note.quote = req.body.quote.trim().slice(0, 4000);
-      if (typeof req.body?.title === 'string') note.title = req.body.title.trim().slice(0, 160);
-      if (typeof req.body?.content === 'string') note.content = req.body.content.trim().slice(0, 8000);
-      if (typeof req.body?.category === 'string') note.category = req.body.category.trim().slice(0, 40) || '未分类';
+      if (typeof body.quote === 'string') note.quote = body.quote.trim().slice(0, 4000);
+      if (typeof body.title === 'string') note.title = body.title.trim().slice(0, 160);
+      if (typeof body.content === 'string') note.content = body.content.trim().slice(0, 8000);
+      if (typeof body.style === 'string') note.style = body.style.trim().slice(0, 20);
+      if (typeof body.color === 'string') note.color = body.color.trim().slice(0, 20);
+      if (typeof body.kind === 'string') note.kind = body.kind.trim().slice(0, 20);
+      if (typeof body.category === 'string') {
+        note.category = body.category.trim().slice(0, 40) || '未分类';
+      }
+      if (hasOwn(body, 'folderId')) {
+        if (body.folderId === null || body.folderId === '') {
+          note.folderId = null;
+        } else {
+          const folder = validFolderForBook(data.folders, note.bookId, String(body.folderId));
+          if (!folder) fail(400, 'FOLDER_NOT_FOUND', '目标文件夹不存在或不属于这本书');
+          note.folderId = folder.id;
+        }
+      }
       note.updatedAt = new Date().toISOString();
       delete data.analyses[note.bookId];
       await saveNotesData(data);
-      return note;
+      return { note, data };
     });
-    await refreshNotesWord(updated.bookId).catch((err) => {
+    await refreshNotesWord(updated.note.bookId).catch((err) => {
       console.warn('[notes-word]', err.message);
     });
-    res.json({ note: noteSummary(updated) });
+    const content = await readBookContent(updated.note.bookId);
+    const summary =
+      sortNotesForBook(
+        updated.data.items.filter((note) => note.bookId === updated.note.bookId),
+        content,
+      ).find((note) => note.id === updated.note.id) || noteSummary(updated.note);
+    res.json({ note: summary });
   }),
 );
 
@@ -601,6 +835,119 @@ app.delete(
       });
     }
     res.json({ ok: true });
+  }),
+);
+
+function normalizeFolderName(value) {
+  return String(value || '').replace(/\s+/g, ' ').trim().slice(0, FOLDER_NAME_MAX);
+}
+
+app.post(
+  '/api/books/:id/note-folders',
+  asyncRoute(async (req, res) => {
+    const { book } = await findBook(req.params.id);
+    const body = req.body || {};
+    const name = normalizeFolderName(body.name);
+    if (!name) fail(400, 'EMPTY_FOLDER_NAME', '请输入文件夹名称');
+    const chapterIndex =
+      Number.isInteger(body.chapterIndex) && body.chapterIndex >= 0 ? body.chapterIndex : null;
+    const now = new Date().toISOString();
+    const folder = {
+      id: newId(),
+      bookId: book.id,
+      name,
+      chapterIndex,
+      kind: 'custom',
+      createdAt: now,
+      updatedAt: now,
+    };
+    await withLock('notes', async () => {
+      const data = await getNotesData();
+      data.folders.push(folder);
+      await saveNotesData(data);
+    });
+    await refreshNotesWord(book.id).catch((err) => {
+      console.warn('[notes-word]', err.message);
+    });
+    res.status(201).json({ folder });
+  }),
+);
+
+app.patch(
+  '/api/note-folders/:id',
+  asyncRoute(async (req, res) => {
+    const name = normalizeFolderName(req.body?.name);
+    if (!name) fail(400, 'EMPTY_FOLDER_NAME', '请输入文件夹名称');
+    const result = await withLock('notes', async () => {
+      const data = await getNotesData();
+      const folder = data.folders.find((item) => item.id === req.params.id);
+      if (!folder) fail(404, 'FOLDER_NOT_FOUND', '文件夹不存在');
+      folder.name = name;
+      folder.updatedAt = new Date().toISOString();
+      await saveNotesData(data);
+      return { folder, bookId: folder.bookId };
+    });
+    await refreshNotesWord(result.bookId).catch((err) => {
+      console.warn('[notes-word]', err.message);
+    });
+    res.json({ folder: result.folder });
+  }),
+);
+
+app.delete(
+  '/api/note-folders/:id',
+  asyncRoute(async (req, res) => {
+    const result = await withLock('notes', async () => {
+      const data = await getNotesData();
+      const index = data.folders.findIndex((item) => item.id === req.params.id);
+      if (index < 0) fail(404, 'FOLDER_NOT_FOUND', '文件夹不存在');
+      const [folder] = data.folders.splice(index, 1);
+      const now = new Date().toISOString();
+      for (const note of data.items) {
+        if (note.folderId !== folder.id) continue;
+        note.folderId = null;
+        note.updatedAt = now;
+      }
+      await saveNotesData(data);
+      return { folder };
+    });
+    await refreshNotesWord(result.folder.bookId).catch((err) => {
+      console.warn('[notes-word]', err.message);
+    });
+    res.json({ ok: true });
+  }),
+);
+
+app.post(
+  '/api/books/:id/notes/reveal',
+  asyncRoute(async (req, res) => {
+    await findBook(req.params.id);
+    await fs.mkdir(NOTES_WORD_DIR, { recursive: true });
+    if (process.platform !== 'win32') {
+      fail(400, 'REVEAL_UNSUPPORTED', '仅支持在 Windows 资源管理器中打开');
+    }
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const child = spawn('explorer.exe', [NOTES_WORD_DIR], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false,
+      });
+      child.once('error', (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      });
+      child.once('spawn', () => {
+        if (settled) return;
+        settled = true;
+        child.unref();
+        resolve();
+      });
+    }).catch(() => {
+      fail(500, 'REVEAL_FAILED', '打开笔记导出文件夹失败');
+    });
+    res.json({ ok: true, path: NOTES_WORD_DIR });
   }),
 );
 
@@ -626,11 +973,12 @@ app.post(
     await refreshNotesWord(book.id).catch((err) => {
       console.warn('[notes-word]', err.message);
     });
+    const content = await readBookContent(book.id);
     res.json({
-      notes: saved.items
-        .filter((note) => note.bookId === book.id)
-        .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt))
-        .map(noteSummary),
+      notes: sortNotesForBook(
+        saved.items.filter((note) => note.bookId === book.id),
+        content,
+      ),
       analysis: saved.analyses[book.id] || result.analysis,
     });
   }),
@@ -646,7 +994,7 @@ app.get(
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename*=UTF-8''${encodeURIComponent(`${book.title}-读书笔记.docx`)}`,
+      `attachment; filename*=UTF-8''${encodeURIComponent(generated.fileName)}`,
     );
     res.setHeader('Content-Length', String(buffer.length));
     res.send(buffer);
@@ -740,6 +1088,20 @@ function publicThread(thread) {
 }
 
 app.get(
+  '/api/books/:id/latest-thread',
+  asyncRoute(async (req, res) => {
+    const { book } = await findBook(req.params.id);
+    const threads = (await getThreads()) || [];
+    const candidates = threads
+      .filter((thread) => Array.isArray(thread.bookIds) && thread.bookIds.includes(book.id))
+      .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+    const thread =
+      candidates.find((item) => (item.messages?.length || 0) > 0) || candidates[0] || null;
+    res.json({ thread: thread ? publicThread(thread) : null });
+  }),
+);
+
+app.get(
   '/api/threads',
   asyncRoute(async (_req, res) => {
     const threads = await getThreads();
@@ -801,6 +1163,26 @@ app.patch(
   }),
 );
 
+app.post(
+  '/api/threads/:id/truncate',
+  asyncRoute(async (req, res) => {
+    const keepMessages = Number(req.body?.keepMessages);
+    if (!Number.isInteger(keepMessages) || keepMessages < 0) {
+      fail(400, 'INVALID_KEEP_COUNT', '保留消息数量不合法');
+    }
+    const thread = await withLock('threads', async () => {
+      const threads = await getThreads();
+      const target = threads.find((item) => item.id === req.params.id);
+      if (!target) fail(404, 'THREAD_NOT_FOUND', '对话不存在');
+      target.messages = (target.messages || []).slice(0, keepMessages);
+      target.updatedAt = new Date().toISOString();
+      await saveThreads(threads);
+      return target;
+    });
+    res.json(publicThread(thread));
+  }),
+);
+
 app.delete(
   '/api/threads/:id',
   asyncRoute(async (req, res) => {
@@ -816,8 +1198,10 @@ app.post(
   '/api/ask',
   asyncRoute(async (req, res) => {
     const question = String(req.body?.question || '').trim();
+    const quote = String(req.body?.quote || '').trim().slice(0, 4000);
     if (!question) fail(400, 'EMPTY_QUESTION', '请输入问题');
     if (question.length > 4000) fail(400, 'QUESTION_TOO_LONG', '问题太长，请精简到 4000 字以内');
+    const searchQuestion = quote ? `${quote}\n${question}` : question;
     const bookIds = Array.isArray(req.body?.bookIds) ? req.body.bookIds.slice(0, 12) : [];
     const qaMode = req.body?.qaMode === 'free' ? 'free' : 'strict';
     const scope = req.body?.scope === 'chapter' ? 'chapter' : 'book';
@@ -862,6 +1246,7 @@ app.post(
       id: newId(),
       role: 'user',
       content: question,
+      quote,
       sources: [],
       mode: 'user',
       qaMode,
@@ -877,7 +1262,7 @@ app.post(
         question,
       );
     const threadBookCount = thread.bookIds?.length || 0;
-    const context = await retrieveContext(question, thread.bookIds, {
+    const context = await retrieveContext(searchQuestion, thread.bookIds, {
       limit: structural ? 10 : broadQuestion ? 10 : threadBookCount === 1 ? 8 : 6,
       perBookLimit: structural ? 8 : broadQuestion ? 10 : threadBookCount === 1 ? 4 : 2,
       charBudget: structural ? 18000 : 13000,
@@ -902,7 +1287,7 @@ app.post(
     let web = { query: '', results: [], context: '', cached: false };
     let searchWarning = '';
     if (webSearch && aiReady) {
-      web = await searchForQuestion(question, context.context, {
+      web = await searchForQuestion(searchQuestion, context.context, {
         history: searchHistory,
         previousQuery: previousSearchQuery,
       });
@@ -928,6 +1313,13 @@ app.post(
         const contextBlock = context.hasMatches
           ? context.context
           : '（本次没有在所选素材中检索到直接相关内容。）';
+        const formulaPrompt = `
+涉及公式、变量、上下标、分式、求和、积分、矩阵或算法符号时：
+1. 用 LaTeX 表达：行内公式用 $...$，独立公式用 $$...$$；
+2. 不要输出 αms、Rfinal 这种丢失上下标的纯文本；
+3. 先用一句话说明公式在论证或算法里的作用，再解释关键符号和变量；
+4. PDF 选区可能丢失公式结构（分式线、根号、上下标），请结合上下文重构，并写明“据上下文重构”；无法可靠重构时，用文字拆解符号与关系，不要假装逐字引用；
+5. 严格素材模式下，不要编造素材之外的新公式或新结论。`;
         const strictPrompt = `你是本书精读助手，当前仅使用【本书素材】作答。
 你只能基于给到的【本书素材片段】进行理解、对比、文本内逻辑推演，不得使用你预训练储存的外部解读、哲学史知识、其他文献内容来补充。
 如果用户提问涉及全书结构、跨章节论证：
@@ -937,16 +1329,22 @@ app.post(
 4. 回答中标注【原文】，区分原文陈述和你基于原文做出的推导；
 5. 不要编造书中不存在的论证链条。
 若素材不足，直接说明“素材中没有足够信息”，不要用外部知识补足。
-只使用简体中文，结构清晰，可以使用 Markdown。${webBlock ? `\n用户开启了联网搜索。你可以补充使用【联网搜索补充资料】，但必须：优先依据【本书素材】；来自书本标【原文】，来自网络标【网络来源】并附 URL；网络资料只能补充背景或框架，不能替代原文论证；若网络资料是后人对原著的解读，明确说明这是外部阐释，不等于原著本意（例如区分“海德格尔原文文本”和“二手学界解读”）；不得编造素材与搜索结果以外的信息。` : ''}`;
+只使用简体中文，结构清晰，可以使用 Markdown。${formulaPrompt}${webBlock ? `\n用户开启了联网搜索。你可以补充使用【联网搜索补充资料】，但必须：优先依据【本书素材】；来自书本标【原文】，来自网络标【网络来源】并附 URL；网络资料只能补充背景或框架，不能替代原文论证；若网络资料是后人对原著的解读，明确说明这是外部阐释，不等于原著本意（例如区分“海德格尔原文文本”和“二手学界解读”）；不得编造素材与搜索结果以外的信息。` : ''}`;
         const freePrompt = `你是「页间」的阅读伙伴与通用问答助手。你可以调用模型自身知识，也可以参考提供的书库素材与联网搜索结果。
 优先依据【本书素材】；素材信息不足、缺少时效性或全书脉络时，才使用【联网搜索补充资料】辅助。来自书本的内容标【原文】；来自网络的内容标【网络来源】并附 URL；来自模型通用知识的内容明确写“（模型知识）”。
 跨章节、全书结构类问题：优先以原文片段为根基，网络资料只用来补充逻辑框架或背景，不能替代原文论证。
 若网络资料是后人对原著的解读，明确说明这是外部阐释，不等于原著本意（例如区分“海德格尔原文文本”和“二手学界解读”）。
 不要编造本书的具体引文，也不要编造搜索结果中不存在的来源。
-适合延伸讨论、查背景、人物时代、概念解释。使用简体中文，结构清晰，通常控制在 800 字以内，可以使用 Markdown。${webBlock ? `
+适合延伸讨论、查背景、人物时代、概念解释。使用简体中文，结构清晰，通常控制在 800 字以内，可以使用 Markdown。${formulaPrompt}${webBlock ? `
 若搜索结果与原文冲突，优先说明差异，不要强行合并。` : ''}`;
         const material = [`【本书素材】\n${contextBlock}`];
         if (webBlock) material.push(webBlock);
+        if (quote) {
+          material.push(`【用户选中的原文】\n${quote}\n（若来自 PDF，公式的上下标、分式线或根号结构可能已丢失；请按上下文重构并明确说明。）`);
+          if (/[=≈≤≥^_∑∫√α-ωΑ-Ω\\]/.test(quote)) {
+            material.push('【公式提示】这段选区可能包含数学公式。优先用 LaTeX 给出可读版本，再用中文解释符号与关系；如果结构不完整，请说明是重构。');
+          }
+        }
         material.push(`【用户问题】\n${question}`);
         const messages = [
           { role: 'system', content: qaMode === 'strict' ? strictPrompt : freePrompt },

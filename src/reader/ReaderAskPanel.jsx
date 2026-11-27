@@ -9,12 +9,15 @@ import {
   Globe2,
   Loader2,
   MessageCircleQuestion,
+  Pencil,
+  Quote,
   RefreshCcw,
   Send,
   Settings,
   ShieldCheck,
   Sparkles,
   Wand2,
+  X,
 } from 'lucide-react';
 import { useApp } from '../context.jsx';
 import { api } from '../api.js';
@@ -71,10 +74,15 @@ export default function ReaderAskPanel({
   const [threadId, setThreadId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [draft, setDraft] = useState('');
+  const [quote, setQuote] = useState('');
+  const [editingLast, setEditingLast] = useState(false);
+  const [editDraft, setEditDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const endRef = useRef(null);
   const textareaRef = useRef(null);
+  // 用户一旦点击“新对话”或开始提问，就不再让迟到的恢复请求覆盖当前状态。
+  const restoreBlockedRef = useRef(false);
 
   const chapterLabel = isPdf ? `第 ${chapterIndex + 1} 页` : chapterTitle || '本节';
   const suggestionList = qaMode === 'strict' ? STRICT_PROMPTS : FREE_PROMPTS;
@@ -103,11 +111,37 @@ export default function ReaderAskPanel({
 
   useEffect(() => {
     if (!promptRequest?.text) return;
-    setDraft(promptRequest.text);
+    setQuote(promptRequest.text);
+    setDraft('');
     setError('');
     setTimeout(() => textareaRef.current?.focus(), 80);
     onPromptConsumed?.();
   }, [promptRequest?.nonce, onPromptConsumed, promptRequest?.text]);
+
+  // 挂载或切换书籍时，恢复这本书最近一次对话（有多条取 updatedAt 最新的、优先有消息的）。
+  // 失败时静默，不打断阅读。
+  useEffect(() => {
+    if (!book?.id) return undefined;
+    let cancelled = false;
+    restoreBlockedRef.current = false;
+    setThreadId(null);
+    setMessages([]);
+    api
+      .getLatestThread(book.id)
+      .then((result) => {
+        if (cancelled || restoreBlockedRef.current) return;
+        const thread = result?.thread;
+        if (!thread || !Array.isArray(thread.messages) || thread.messages.length === 0) return;
+        setThreadId(thread.id);
+        setMessages(thread.messages);
+      })
+      .catch(() => {
+        // 静默：恢复历史对话失败不应打断阅读
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [book?.id]);
 
   useEffect(() => {
     const element = textareaRef.current;
@@ -117,7 +151,28 @@ export default function ReaderAskPanel({
   }, [draft]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    const last = messages[messages.length - 1];
+    const scroller = endRef.current?.closest('.qa-panel-scroll');
+    if (!sending && last?.role === 'assistant') {
+      // Put the beginning of a freshly completed answer at the top of the
+      // message list. Never use scrollIntoView here: it can also scroll the
+      // outer reader page (overflow:hidden is still programmatically
+      // scrollable), which shifts the whole reader upward and leaves a blank
+      // strip at the bottom.
+      const node = document.querySelector(`[data-qa-message="${last.id}"]`);
+      if (node && scroller) {
+        const top =
+          node.getBoundingClientRect().top -
+          scroller.getBoundingClientRect().top +
+          scroller.scrollTop -
+          8;
+        scroller.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+      }
+      return;
+    }
+    if (scroller) {
+      scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
+    }
   }, [messages, sending]);
 
   const send = async (preset) => {
@@ -127,6 +182,7 @@ export default function ReaderAskPanel({
       setError('自由拓展模式需要先在设置中配置 AI 服务。');
       return;
     }
+    restoreBlockedRef.current = true;
     const optimistic = {
       id: `temp-${Date.now()}`,
       role: 'user',
@@ -141,6 +197,7 @@ export default function ReaderAskPanel({
     try {
       const result = await api.ask({
         question,
+        quote,
         threadId,
         bookIds: [book.id],
         qaMode,
@@ -150,6 +207,8 @@ export default function ReaderAskPanel({
       });
       setThreadId(result.thread.id);
       setMessages(result.thread.messages || []);
+      setQuote('');
+      setEditingLast(false);
       if (result.warning) {
         toast(result.warning, 'info');
       }
@@ -171,10 +230,45 @@ export default function ReaderAskPanel({
     }
   };
 
+  const rerunLast = async (nextQuestion) => {
+    if (sending || !threadId) return;
+    const lastUserIndex = messages.map((item) => item.role).lastIndexOf('user');
+    if (lastUserIndex < 0) return;
+    const lastUser = messages[lastUserIndex];
+    const question = String(nextQuestion ?? lastUser.content ?? '').trim();
+    if (!question) return;
+    setSending(true);
+    setError('');
+    try {
+      await api.truncateThread(threadId, lastUserIndex);
+      const result = await api.ask({
+        question,
+        quote: lastUser.quote || '',
+        threadId,
+        bookIds: [book.id],
+        qaMode,
+        scope,
+        chapterIndex: scope === 'chapter' ? chapterIndex : null,
+        webSearch,
+      });
+      setMessages(result.thread.messages || []);
+      setEditingLast(false);
+      setQuote('');
+      if (result.warning) toast(result.warning, 'info');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSending(false);
+    }
+  };
+
   const resetChat = () => {
+    restoreBlockedRef.current = true;
     setThreadId(null);
     setMessages([]);
     setDraft('');
+    setQuote('');
+    setEditingLast(false);
     setError('');
     setTimeout(() => textareaRef.current?.focus(), 80);
   };
@@ -318,8 +412,17 @@ export default function ReaderAskPanel({
           </div>
         ) : (
           <div className="qa-panel-messages">
-            {messages.map((message) => (
-              <div key={message.id} className={cx('qa-msg', `qa-msg-${message.role}`)}>
+            {messages.map((message, index) => {
+              const isLastAssistant =
+                message.role === 'assistant' && index === messages.length - 1;
+              const previousUser = messages[index - 1]?.role === 'user' ? messages[index - 1] : null;
+              const hasWebSources = Boolean(message.webSources?.length || message.searchQuery);
+              return (
+              <div
+                key={message.id}
+                data-qa-message={message.id}
+                className={cx('qa-msg', `qa-msg-${message.role}`)}
+              >
                 {message.role === 'user' ? (
                   <div className="qa-user-bubble">{message.content}</div>
                 ) : (
@@ -339,33 +442,83 @@ export default function ReaderAskPanel({
                       </button>
                     </div>
                     <Markdown content={message.content} className="qa-markdown" />
-                    {message.sources?.length ? (
-                      <div className="qa-sources">
-                        <p><Database size={11} /> 参考原文</p>
-                        {message.sources.map((source, index) => (
-                          <button
-                            key={`${source.bookId}-${index}`}
-                            type="button"
-                            onClick={() => onJumpSource?.(source)}
-                          >
-                            <span>{index + 1}</span>
-                            <span>
-                              <strong>{truncate(source.bookTitle, 18)}</strong>
-                              <small>{sourceLocation(source)}</small>
-                            </span>
-                            <ArrowRight size={11} />
-                          </button>
-                        ))}
+                    {hasWebSources || message.sources?.length ? (
+                      <details className="qa-source-fold">
+                        <summary>
+                          <Database size={11} />
+                          参考来源
+                          <span>
+                            {message.webSources?.length ? `${message.webSources.length} 网页` : ''}
+                            {message.webSources?.length && message.sources?.length ? ' · ' : ''}
+                            {message.sources?.length ? `${message.sources.length} 原文` : ''}
+                          </span>
+                          <ChevronDown size={12} className="qa-source-chevron" />
+                        </summary>
+                        <div className="qa-source-body">
+                          <WebSources
+                            sources={message.webSources}
+                            query={message.searchQuery}
+                          />
+                          {message.sources?.length ? (
+                            <div className="qa-sources">
+                              {message.sources.map((source, sourceIndex) => (
+                                <button
+                                  key={`${source.bookId}-${sourceIndex}`}
+                                  type="button"
+                                  onClick={() => onJumpSource?.(source)}
+                                >
+                                  <span>{sourceIndex + 1}</span>
+                                  <span>
+                                    <strong>{truncate(source.bookTitle, 18)}</strong>
+                                    <small>{sourceLocation(source)}</small>
+                                  </span>
+                                  <ArrowRight size={11} />
+                                </button>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      </details>
+                    ) : null}
+                    {isLastAssistant && !sending ? (
+                      <div className="qa-msg-actions">
+                        <button type="button" onClick={() => rerunLast()}>
+                          <RefreshCcw size={12} /> 重新生成
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingLast((value) => !value);
+                            setEditDraft(previousUser?.content || '');
+                          }}
+                        >
+                          <Pencil size={12} /> 修改问题
+                        </button>
                       </div>
                     ) : null}
-                    <WebSources
-                      sources={message.webSources}
-                      query={message.searchQuery}
-                    />
+                    {isLastAssistant && editingLast && !sending ? (
+                      <div className="qa-edit-question">
+                        <textarea
+                          value={editDraft}
+                          onChange={(event) => setEditDraft(event.target.value)}
+                          rows={2}
+                          placeholder="修改最近一个问题…"
+                        />
+                        <div>
+                          <button type="button" onClick={() => rerunLast(editDraft)}>
+                            保存并重新回答
+                          </button>
+                          <button type="button" onClick={() => setEditingLast(false)}>
+                            取消
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
                   </div>
                 )}
               </div>
-            ))}
+              );
+            })}
             {sending ? (
               <div className="qa-msg qa-msg-assistant">
                 <div className="qa-assistant">
@@ -395,6 +548,15 @@ export default function ReaderAskPanel({
           </div>
         ) : null}
         <div className="qa-composer-box">
+          {quote ? (
+            <div className="qa-quote-bar">
+              <Quote size={12} />
+              <span title={quote}>{truncate(quote, 120)}</span>
+              <button type="button" onClick={() => setQuote('')} aria-label="移除选中的原文">
+                <X size={11} />
+              </button>
+            </div>
+          ) : null}
           <textarea
             ref={textareaRef}
             value={draft}

@@ -78,18 +78,25 @@ function localTree(topic, sources) {
     quotes: sources.slice(0, 2).map(quoteFromSource).filter(Boolean),
     children: [],
   };
-  for (const source of sources.slice(0, 6)) {
-    const concept = clean(source.chapterTitle || source.snippet.slice(0, 28), 60);
-    if (!concept || root.children.some((child) => child.concept === concept)) continue;
+  const moves = [
+    ['问题的起点', '这一概念从什么现实或文本问题出发。'],
+    ['核心主张', '材料对这个问题给出的中心判断。'],
+    ['理由与展开', '支持中心判断的主要理由、例证或历史线索。'],
+    ['转折与张力', '材料内部的反例、限制或不同解释。'],
+    ['综合判断', '把前提、理由与限制收束成什么结论。'],
+  ];
+  moves.forEach(([label, relation], index) => {
+    const source = sources[index];
+    if (!source) return;
     root.children.push({
       id: crypto.randomUUID().slice(0, 10),
-      concept,
+      concept: label,
       definition: clean(source.snippet, 500),
-      relation: '相关章节',
+      relation,
       quotes: [quoteFromSource(source)].filter(Boolean),
       children: [],
     });
-  }
+  });
   return root;
 }
 
@@ -114,11 +121,11 @@ export async function generateConceptTree({ topic, bookIds = [], mode = 'ai' }) 
         {
           role: 'system',
           content:
-            '你是学术概念树整理助手。你只能基于提供的原书片段建立概念关系，不能编造原文，也不能把模型记忆伪装成原书引文。只输出 JSON。',
+            '你是学术概念发展整理助手。你要把材料整理成一条清楚、简洁、可检验的论证发展链，而不是同义词分类树。只能基于提供的原书片段，不能编造原文，也不能把模型记忆伪装成原书引文。只输出 JSON。',
         },
         {
           role: 'user',
-          content: `请围绕「${cleanTopic}」生成一棵跨书概念树。\n\n概念树 JSON 格式：\n{"title":"${cleanTopic}","description":"整体说明","root":{"concept":"${cleanTopic}","definition":"基于原文的界定","relation":"","refs":[1,2],"children":[{"concept":"子概念","definition":"...","relation":"与父概念的关系","refs":[3],"children":[]}]}}\n\n要求：\n1. 根节点 + 3-7 个一级概念，最多 25 个节点；\n2. refs 必须引用下方原文编号 [1]、[2]…，每个节点至少 1 条原文引文；\n3. 概念名称 2-12 字，definition 说明它在本材料中的含义；\n4. relation 说明与父概念的关系（如“构成前提”“用于回应”“与……相对”）；\n5. 区分“原文明确说”与“你基于原文的归纳”，归纳不要写成原文引语；\n6. 只输出 JSON，不要 Markdown。\n\n原书片段：\n${context.context}`,
+          content: `请围绕「${cleanTopic}」整理一个清楚的“概念发展论证结构”。\n\n输出 JSON：\n{"title":"${cleanTopic}","description":"用一句话写出整条论证主线","root":{"concept":"${cleanTopic}","definition":"核心命题或问题（1-2 句）","relation":"","refs":[1,2],"children":[{"concept":"论证环节名称","definition":"这一环节的简洁论证，不要堆砌术语","relation":"它如何承接上一环节（起点/前提/推进/转折/反驳/综合）","refs":[3],"children":[]}]}}\n\n要求：\n1. 根节点写清“要回答的问题/中心命题”；\n2. 一级节点按论证发展的先后顺序排列，3-6 个为宜；建议顺序：问题起点 → 核心主张 → 理由与证据 → 转折/反例 → 综合；\n3. 每个节点 definition 用 1-2 句说明“它主张什么、为什么能承接上一步”，不要写百科全书式长段；\n4. relation 必须是清晰的逻辑动作（如“从……提出问题”“由此推出”“用来回应……”“但受……限制”“综合为……”）；\n5. 只有真正需要展开时才加二级节点，总节点不超过 15 个；\n6. refs 必须引用下方原文编号，每个节点至少 1 条；\n7. description 是一句话主线，让人一眼看懂论证走向；\n8. 只输出 JSON，不要 Markdown。\n\n原书片段：\n${context.context}`,
         },
       ];
       const result = await callAI(messages, {
@@ -142,7 +149,7 @@ export async function generateConceptTree({ topic, bookIds = [], mode = 'ai' }) 
   }
   return {
     title: cleanTopic,
-    description: '由原书片段与章节主题自动提取的概念框架，可在编辑器中继续补充关系。',
+    description: `围绕「${cleanTopic}」的论证发展：从问题起点出发，经核心主张与理由展开，在转折中收束为综合判断。`,
     root: localTree(cleanTopic, context.sources),
     mode: 'local',
     warning: warning || (mode === 'ai' && !aiReady ? '尚未配置 AI，已使用本地提取。' : ''),

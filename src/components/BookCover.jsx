@@ -18,7 +18,7 @@ export default function BookCover({ book, size = 'md', className = '', flat = fa
       <span className="cover-orbit" />
       <span className="cover-grain" />
       <div className="cover-top">
-        <span className="cover-brand">页间 · PAGENEST</span>
+        <span className="cover-brand">N Pages</span>
         <span className="cover-format">{format}</span>
       </div>
       <div className="cover-title-wrap">

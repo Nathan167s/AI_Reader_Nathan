@@ -1,6 +1,7 @@
-﻿{
+{
     "source":  "offline-payload",
     "arch":  "x64",
     "version":  "24.22.2",
-    "installedAt":  "2026-11-13T12:31:09.0126212+08:00"
+    "installedAt":  "2026-11-13T12:31:09.0126212+08:00",
+    "machineId":  "8745f2f4-cc1a-4860-8dbc-f5a3f76db22f-nathan"
 }

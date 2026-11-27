@@ -2347,6 +2347,7 @@ mark {
   flex-direction: column;
   height: 100%;
   overflow: hidden;
+  overflow: clip;
   color: var(--reader-ink);
   background: var(--reader-bg);
   transition: background 0.25s ease, color 0.25s ease;
@@ -3707,20 +3708,19 @@ mark {
   flex-direction: column;
   align-items: center;
   gap: 22px;
+  min-width: max-content;
   min-height: 100%;
 }
 
 .pdf-page {
   position: relative;
   flex: none;
-  max-width: calc(100% - 24px);
   border-radius: 2px;
   background: #fff;
   box-shadow:
     0 2px 4px rgba(0, 0, 0, 0.16),
     0 22px 44px -12px rgba(0, 0, 0, 0.38);
   overflow: hidden;
-  transition: width 0.15s ease;
 }
 
 .pdf-canvas {
@@ -3732,21 +3732,35 @@ mark {
 .pdf-text-layer {
   position: absolute;
   inset: 0;
-  overflow: hidden;
+  overflow: clip;
+  opacity: 1;
+  text-align: initial;
   line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
   text-size-adjust: none;
+  forced-color-adjust: none;
   transform-origin: 0 0;
+  caret-color: CanvasText;
+  z-index: 0;
   user-select: text;
   cursor: text;
+  /* Only real glyph boxes should start a text selection. The layer itself
+     covers the whole page (margins, gaps and empty rows); allowing the
+     container to be hit makes Chromium anchor the selection on a distant
+     child node and select huge ranges when the drag starts in a margin. */
+  pointer-events: none;
 }
 
-.pdf-text-layer span {
+.pdf-text-layer :is(span, br) {
   position: absolute;
   color: transparent;
   white-space: pre;
-  transform-origin: 0 0;
+  transform-origin: 0% 0%;
+  z-index: 1;
   user-select: text;
   cursor: text;
+  pointer-events: auto;
 }
 
 .pdf-text-layer span::selection {
@@ -8959,10 +8973,6 @@ body.is-resizing-dock * {
 
   .pdf-stage {
     padding: 14px 6px 88px;
-  }
-
-  .pdf-page {
-    max-width: calc(100% - 4px);
   }
 
   .pdf-controls {

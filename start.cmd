@@ -20,10 +20,8 @@ if not exist "node_modules\express" (
 echo.
 echo   页间 PageNest
 echo   正在启动 http://127.0.0.1:4173
-echo   关闭此窗口即可停止服务。
+echo   首次开机可能需要多等一会儿。
 echo.
 
-start "" /b cmd /c "timeout /t 2 >nul & start http://127.0.0.1:4173"
-set PORT=4173
-"%PAGENEST_NODE%" server/index.js
+"%PAGENEST_NODE%" launcher.js
 pause

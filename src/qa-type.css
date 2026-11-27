@@ -1,6 +1,170 @@
 /* Larger, more legible Q&A typography for both the reader dock and /ask. */
 
-/* Reader side panel */
+.reader-ask-panel .qa-source-fold {
+  margin-top: 9px;
+  border-top: 1px solid var(--reader-line);
+}
+
+.reader-ask-panel .qa-source-fold > summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 0 3px;
+  color: var(--reader-muted);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  list-style: none;
+}
+
+.reader-ask-panel .qa-source-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.reader-ask-panel .qa-source-fold > summary > span {
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--reader-accent-soft, rgba(201, 164, 107, 0.12));
+  color: var(--reader-accent);
+  font-size: 8px;
+}
+
+.reader-ask-panel .qa-source-chevron {
+  margin-left: auto;
+  transform: rotate(-90deg);
+  transition: transform 0.15s ease;
+}
+
+.reader-ask-panel .qa-source-fold[open] .qa-source-chevron {
+  transform: rotate(0);
+}
+
+.reader-ask-panel .qa-source-fold .qa-sources {
+  margin-top: 2px;
+  border-top: 0;
+  padding-top: 3px;
+}
+
+.reader-ask-panel .qa-source-body .web-sources {
+  margin-top: 5px;
+}
+
+.reader-ask-panel .qa-source-body .qa-sources {
+  margin-top: 6px;
+}
+
+.reader-ask-panel .qa-msg {
+  scroll-margin-top: 8px;
+}
+
+.reader-ask-panel .qa-msg-actions {
+  display: flex;
+  gap: 5px;
+  margin-top: 7px;
+}
+
+.reader-ask-panel .qa-msg-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border: 1px solid var(--reader-line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--reader-muted);
+  font-size: 9px;
+  cursor: pointer;
+}
+
+.reader-ask-panel .qa-msg-actions button:hover {
+  border-color: var(--reader-accent);
+  color: var(--reader-accent);
+}
+
+.reader-ask-panel .qa-edit-question {
+  display: grid;
+  gap: 5px;
+  margin-top: 7px;
+}
+
+.reader-ask-panel .qa-edit-question textarea {
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid var(--reader-line);
+  border-radius: 6px;
+  background: var(--reader-surface);
+  color: var(--reader-ink);
+  font: inherit;
+  font-size: 11px;
+  resize: vertical;
+}
+
+.reader-ask-panel .qa-edit-question > div {
+  display: flex;
+  gap: 5px;
+}
+
+.reader-ask-panel .qa-edit-question button {
+  padding: 3px 7px;
+  border: 1px solid var(--reader-line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--reader-muted);
+  font-size: 9px;
+  cursor: pointer;
+}
+
+.reader-ask-panel .qa-edit-question button:first-child {
+  border-color: var(--reader-accent);
+  color: var(--reader-accent);
+}
+
+.reader-ask-panel .qa-quote-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 2px 4px 4px;
+  padding: 4px 6px;
+  border-left: 2px solid var(--reader-accent);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--reader-accent) 8%, transparent);
+  color: var(--reader-muted);
+  font-size: 9.5px;
+  line-height: 1.35;
+}
+
+.reader-ask-panel .qa-quote-bar > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reader-ask-panel .qa-quote-bar > svg {
+  flex: none;
+  color: var(--reader-accent);
+}
+
+.reader-ask-panel .qa-quote-bar button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--reader-muted);
+  cursor: pointer;
+}
+
+.reader-ask-panel .qa-quote-bar button:hover {
+  color: var(--reader-ink);
+  background: var(--reader-line);
+}
+
 .reader-ask-panel .qa-top-toggle {
   display: flex;
   align-items: center;

@@ -9,9 +9,11 @@ import {
   EyeOff,
   HardDrive,
   KeyRound,
+  Languages,
   Loader2,
   LockKeyhole,
   Network,
+  Palette,
   RotateCcw,
   Save,
   Sparkles,
@@ -64,8 +66,26 @@ const SHORTCUTS = [
   ['Ctrl / ⌘ + Z', '撤销导图修改'],
 ];
 
+const DISPLAY_KEY = 'pagenest.display.v1';
+const GLOBAL_THEMES = [
+  { id: 'warm-dark', name: '暖色暗调', caption: '当前暖色界面', color: '#121614', ink: '#e8e4da' },
+  { id: 'warm-light', name: '暖色亮调', caption: '暖纸色亮色界面', color: '#fbf6ec', ink: '#2d2720' },
+  { id: 'academic-dark', name: '学术暗调', caption: '中性蓝黑，默认', color: '#15181c', ink: '#e9e7e2' },
+  { id: 'academic-light', name: '学术亮调', caption: '中性蓝白', color: '#fafafa', ink: '#202327' },
+];
+
 export default function Settings() {
   const { settings, stats, books, maps, prefs, setPrefs, refresh, toast } = useApp();
+  const [globalTheme, setGlobalTheme] = useState(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem(DISPLAY_KEY) || '{}');
+      return GLOBAL_THEMES.some((item) => item.id === stored.theme)
+        ? stored.theme
+        : 'academic-dark';
+    } catch {
+      return 'academic-dark';
+    }
+  });
   const [provider, setProvider] = useState(settings?.ai?.provider || 'deepseek');
   const [baseUrl, setBaseUrl] = useState(settings?.ai?.baseUrl || '');
   const [model, setModel] = useState(settings?.ai?.model || '');
@@ -162,6 +182,17 @@ export default function Settings() {
 
   const currentTheme = READER_THEMES.find((item) => item.id === prefs.theme) || READER_THEMES[0];
 
+  const chooseGlobalTheme = (theme) => {
+    setGlobalTheme(theme);
+    document.documentElement.dataset.theme = theme;
+    try {
+      const stored = JSON.parse(localStorage.getItem(DISPLAY_KEY) || '{}');
+      localStorage.setItem(DISPLAY_KEY, JSON.stringify({ ...stored, theme }));
+    } catch {
+      // Keep the current page theme even if storage is unavailable.
+    }
+  };
+
   const scrollTo = (id) => {
     document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
@@ -183,6 +214,8 @@ export default function Settings() {
       <div className="settings-layout">
         <nav className="settings-nav">
           <button type="button" onClick={() => scrollTo('settings-ai')}><Sparkles size={15} /> AI 服务</button>
+          <button type="button" onClick={() => scrollTo('settings-theme')}><Palette size={15} /> 界面主题</button>
+          <button type="button" onClick={() => scrollTo('settings-language')}><Languages size={15} /> 语言</button>
           <button type="button" onClick={() => scrollTo('settings-reading')}><BookOpen size={15} /> 阅读外观</button>
           <button type="button" onClick={() => scrollTo('settings-data')}><Database size={15} /> 数据与隐私</button>
           <button type="button" onClick={() => scrollTo('settings-shortcuts')}><Cpu size={15} /> 快捷键</button>
@@ -308,6 +341,65 @@ export default function Settings() {
             </div>
           </section>
 
+          <section className="settings-card" id="settings-theme">
+            <div className="settings-card-head">
+              <div>
+                <p className="eyebrow">APPEARANCE</p>
+                <h2>界面主题</h2>
+                <p>切换整个工作台与阅读器的基础色调。阅读外观中的纸张设置保持独立，不会改动。</p>
+              </div>
+            </div>
+            <div className="global-theme-grid">
+              {GLOBAL_THEMES.map((theme) => (
+                <button
+                  key={theme.id}
+                  type="button"
+                  className={cx('global-theme-card', globalTheme === theme.id && 'is-active')}
+                  onClick={() => chooseGlobalTheme(theme.id)}
+                  aria-pressed={globalTheme === theme.id}
+                >
+                  <span
+                    className="global-theme-swatch"
+                    style={{ '--theme-bg': theme.color, '--theme-ink': theme.ink }}
+                  />
+                  <span>
+                    <strong>{theme.name}</strong>
+                    <small>{theme.caption}</small>
+                  </span>
+                  {globalTheme === theme.id ? <Check size={13} /> : null}
+                </button>
+              ))}
+            </div>
+          </section>
+
+          <section className="settings-card" id="settings-language">
+            <div className="settings-card-head">
+              <div>
+                <p className="eyebrow">LANGUAGE</p>
+                <h2>界面语言</h2>
+                <p>切换导航、按钮与界面标签的语言。书籍正文和已有笔记内容不会被翻译。</p>
+              </div>
+            </div>
+            <div className="language-choice">
+              <button
+                type="button"
+                className={cx('language-option', (prefs.language || 'zh') === 'zh' && 'is-active')}
+                onClick={() => setPrefs({ language: 'zh' })}
+              >
+                <strong>中文</strong>
+                <small>当前界面</small>
+              </button>
+              <button
+                type="button"
+                className={cx('language-option', prefs.language === 'en' && 'is-active')}
+                onClick={() => setPrefs({ language: 'en' })}
+              >
+                <strong>English</strong>
+                <small>English labels</small>
+              </button>
+            </div>
+          </section>
+
           <section className="settings-card" id="settings-reading">
             <div className="settings-card-head">
               <div>
@@ -402,7 +494,7 @@ export default function Settings() {
               <div>
                 <p className="eyebrow">DATA & PRIVACY</p>
                 <h2>数据与隐私</h2>
-                <p>页间是本地优先的。书架、摘录、问答记录和思维导图都保存在项目目录里，不需要注册账号。</p>
+                <p>N Pages 是本地优先的。书架、摘录、问答记录和思维导图都保存在项目目录里，不需要注册账号。</p>
               </div>
               <span className="privacy-badge"><LockKeyhole size={13} /> 本地优先</span>
             </div>
@@ -454,9 +546,9 @@ export default function Settings() {
           </section>
 
           <section className="settings-card about-card" id="settings-about">
-            <div className="about-mark">页</div>
+            <div className="about-mark">N</div>
             <div>
-              <h2>页间 <em>PageNest</em></h2>
+              <h2>N Pages</h2>
               <p>一个把阅读、提问与结构化思考放在一起的本地工作台。支持 TXT、PDF、Word、HTML、EPUB 与微信公众号文章。</p>
               <div className="about-meta">
                 <span>版本 1.0.0</span>

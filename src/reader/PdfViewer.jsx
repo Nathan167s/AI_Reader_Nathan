@@ -82,6 +82,8 @@ const PdfPage = forwardRef(function PdfPage(
   const wrapRef = useRef(null);
   const canvasRef = useRef(null);
   const textRef = useRef(null);
+  const textLayerRef = useRef(null);
+  const renderSeqRef = useRef(0);
   const [visible, setVisible] = useState(pageNumber <= 2);
   const [dims, setDims] = useState(null);
   const [rendering, setRendering] = useState(false);
@@ -103,7 +105,13 @@ const PdfPage = forwardRef(function PdfPage(
 
   useEffect(() => {
     if (visible) return;
-    if (textRef.current) textRef.current.innerHTML = '';
+    try {
+      textLayerRef.current?.cancel?.();
+    } catch {
+      // 忽略取消错误
+    }
+    textLayerRef.current = null;
+    textRef.current?.replaceChildren();
     setTextReady(false);
   }, [visible]);
 
@@ -111,6 +119,8 @@ const PdfPage = forwardRef(function PdfPage(
     if (!visible) return undefined;
     let cancelled = false;
     let renderTask = null;
+    let textLayer = null;
+    const seq = ++renderSeqRef.current;
     setRendering(true);
     setTextReady(false);
     (async () => {
@@ -120,7 +130,21 @@ const PdfPage = forwardRef(function PdfPage(
         const viewport = page.getViewport({ scale });
         setDims({ width: viewport.width, height: viewport.height });
         const canvas = canvasRef.current;
-        if (!canvas) return;
+        const layer = textRef.current;
+        if (!canvas || !layer) return;
+
+        // Discard the previous glyph boxes before the async work starts. A
+        // stale layer from the previous zoom level must never stay selectable
+        // while the new one is being built.
+        try {
+          textLayerRef.current?.cancel?.();
+        } catch {
+          // 忽略取消错误
+        }
+        textLayerRef.current = null;
+        layer.replaceChildren();
+        layer.style.setProperty('--scale-factor', String(viewport.scale));
+
         const ratio = Math.min(window.devicePixelRatio || 1, 2);
         canvas.width = Math.floor(viewport.width * ratio);
         canvas.height = Math.floor(viewport.height * ratio);
@@ -136,37 +160,63 @@ const PdfPage = forwardRef(function PdfPage(
           background: '#ffffff',
         });
         await renderTask.promise;
-        if (cancelled) return;
+        if (cancelled || seq !== renderSeqRef.current) return;
 
         const content = await page.getTextContent();
-        if (cancelled) return;
-        const layer = textRef.current;
-        if (!layer) return;
-        layer.innerHTML = '';
-        layer.style.width = `${viewport.width}px`;
-        layer.style.height = `${viewport.height}px`;
-        const fragment = document.createDocumentFragment();
-        for (const item of content.items) {
-          if (!item.str) continue;
-          const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
-          const fontHeight = Math.hypot(tx[2], tx[3]);
-          const span = document.createElement('span');
-          span.textContent = item.str;
-          span.style.left = `${tx[4]}px`;
-          span.style.top = `${tx[5] - fontHeight}px`;
-          span.style.fontSize = `${fontHeight}px`;
-          span.style.fontFamily = '"Microsoft YaHei", "PingFang SC", sans-serif';
-          span.style.transformOrigin = '0 0';
-          fragment.appendChild(span);
+        if (cancelled || seq !== renderSeqRef.current) return;
+
+        // Build the layer in a detached staging node, then swap it in one
+        // synchronous step. That keeps the live layer exactly in sync with the
+        // canvas and prevents spans from two renders (old/new scale) mixing.
+        const staging = document.createElement('div');
+        staging.className = 'pdf-text-layer textLayer';
+        staging.style.setProperty('--scale-factor', String(viewport.scale));
+
+        if (typeof pdfjsLib.TextLayer === 'function') {
+          // PDF.js' own TextLayer keeps glyph positions, widths and rotations
+          // in sync with the canvas. The old hand-built spans only copied
+          // left/top, which made selections land on the wrong characters.
+          textLayer = new pdfjsLib.TextLayer({
+            textContentSource: content,
+            container: staging,
+            viewport,
+          });
+          textLayerRef.current = textLayer;
+          await textLayer.render();
+          if (cancelled || seq !== renderSeqRef.current) return;
+        } else {
+          for (const item of content.items) {
+            if (!item.str) continue;
+            const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
+            const fontHeight = Math.hypot(tx[2], tx[3]);
+            const span = document.createElement('span');
+            span.textContent = item.str;
+            span.style.left = `${tx[4]}px`;
+            span.style.top = `${tx[5] - fontHeight}px`;
+            span.style.fontSize = `${fontHeight}px`;
+            span.style.fontFamily = '"Microsoft YaHei", "PingFang SC", sans-serif';
+            span.style.transformOrigin = '0 0';
+            staging.appendChild(span);
+          }
         }
-        layer.appendChild(fragment);
+
+        // TextLayer#render() already sized the staging container from the
+        // viewport; copy those exact dimensions to the visible layer so the
+        // percentage-based span positions resolve against the same box.
+        layer.style.width = staging.style.width || `${viewport.width}px`;
+        layer.style.height = staging.style.height || `${viewport.height}px`;
+        layer.replaceChildren(...staging.childNodes);
         setTextReady(true);
         register?.(pageNumber, {
           highlight: (q) => highlightTextLayer(layer, q),
           element: wrapRef.current,
         });
       } catch (err) {
-        if (err?.name !== 'RenderingCancelledException' && !cancelled) {
+        if (
+          !cancelled &&
+          err?.name !== 'RenderingCancelledException' &&
+          err?.name !== 'AbortException'
+        ) {
           console.warn('PDF page render failed', pageNumber, err);
         }
       } finally {
@@ -175,6 +225,11 @@ const PdfPage = forwardRef(function PdfPage(
     })();
     return () => {
       cancelled = true;
+      try {
+        textLayer?.cancel?.();
+      } catch {
+        // 忽略取消错误
+      }
       try {
         renderTask?.cancel();
       } catch {
@@ -193,6 +248,14 @@ const PdfPage = forwardRef(function PdfPage(
 
   const estimatedWidth = baseWidth ? baseWidth * scale : null;
   const placeholderHeight = dims?.height || (estimatedWidth || 920) * pageRatio;
+  const preventBlankTextLayerSelection = (event) => {
+    // CSS pointer-events:none makes this rare, but Firefox/older engines can
+    // still report the layer as the target. Never let a click in the page
+    // margin or an inter-line gap become the start of a text selection.
+    if (event.target === event.currentTarget) {
+      event.preventDefault();
+    }
+  };
   return (
     <div
       className="pdf-page"
@@ -218,7 +281,12 @@ const PdfPage = forwardRef(function PdfPage(
           <span>第 {pageNumber} 页</span>
         </div>
       ) : null}
-      <div className="pdf-text-layer" ref={textRef} />
+      <div
+        className="pdf-text-layer textLayer"
+        ref={textRef}
+        onPointerDown={preventBlankTextLayerSelection}
+        onMouseDown={preventBlankTextLayerSelection}
+      />
       <span className="pdf-page-number">{pageNumber}</span>
     </div>
   );
